@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: elhossdl
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MAX_DURATION_SEC
+        value: "3600"
+      - key: MAX_FILESIZE_MB
+        value: "400"

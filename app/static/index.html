@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ElhossDL — تحميل الفيديوهات</title>
+<meta name="description" content="حمّل الفيديوهات والصوتيات التي تملك حق تحميلها من منصات كثيرة، بجودات متعددة.">
+<style>
+:root{--bg:#070812;--panel:rgba(255,255,255,.06);--line:rgba(255,255,255,.14);--text:#f4f4fb;--muted:#b9bad0;--accent:#7c5cff;--accent2:#00d4b8;--danger:#ff7a90}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden}
+.aurora{position:fixed;inset:-20%;z-index:-1;background:
+ radial-gradient(40% 35% at 20% 20%,rgba(124,92,255,.45),transparent 60%),
+ radial-gradient(35% 30% at 85% 15%,rgba(0,212,184,.35),transparent 60%),
+ radial-gradient(45% 40% at 60% 90%,rgba(255,92,168,.28),transparent 60%);
+ filter:blur(30px);animation:drift 18s ease-in-out infinite alternate}
+@keyframes drift{from{transform:translate(0,0) scale(1)}to{transform:translate(-3%,2%) scale(1.06)}}
+@media (prefers-reduced-motion:reduce){.aurora{animation:none}*{transition:none!important}}
+main{max-width:860px;margin:0 auto;padding:32px 18px 64px}
+.logo{font-size:15px;letter-spacing:2px;color:var(--muted);text-align:center}
+h1{font-size:clamp(38px,8vw,72px);margin:10px 0 6px;text-align:center;line-height:1.1}
+h1 .grad{background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{text-align:center;color:var(--muted);margin:0 auto 28px;max-width:560px;line-height:1.8}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px;backdrop-filter:blur(18px);box-shadow:0 20px 60px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12)}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+input[type=url]{flex:1;min-width:220px;padding:16px;border-radius:14px;border:1px solid var(--line);background:rgba(0,0,0,.35);color:var(--text);font-size:16px;direction:ltr;text-align:left}
+input:focus,button:focus-visible,select:focus{outline:2px solid var(--accent2);outline-offset:2px}
+button{border:0;border-radius:14px;padding:16px 26px;font-size:16px;font-weight:700;cursor:pointer;color:#fff;background:linear-gradient(90deg,var(--accent),#5a8cff);transition:transform .15s,opacity .15s}
+button:hover{transform:translateY(-1px)}button:disabled{opacity:.45;cursor:not-allowed;transform:none}
+button.ghost{background:rgba(255,255,255,.08);border:1px solid var(--line)}
+.rights{display:flex;gap:10px;align-items:flex-start;margin-top:16px;color:var(--muted);line-height:1.7;font-size:14px}
+.rights input{margin-top:5px;width:18px;height:18px;accent-color:var(--accent)}
+.msg{display:none;margin-top:16px;padding:14px 16px;border-radius:14px;line-height:1.8}
+.msg.err{display:block;background:rgba(255,122,144,.12);border:1px solid rgba(255,122,144,.4);color:#ffd7de}
+.msg.info{display:block;background:rgba(0,212,184,.1);border:1px solid rgba(0,212,184,.35)}
+.card{display:none;margin-top:20px;gap:18px;flex-wrap:wrap}
+.card.show{display:flex}
+.card img{width:260px;max-width:100%;border-radius:16px;border:1px solid var(--line);object-fit:cover;aspect-ratio:16/9;background:#000}
+.meta{flex:1;min-width:240px}
+.meta h2{margin:0 0 8px;font-size:22px;line-height:1.5}
+.meta p{color:var(--muted);margin:4px 0;line-height:1.7}
+select{padding:13px;border-radius:12px;border:1px solid var(--line);background:rgba(0,0,0,.4);color:var(--text);font-size:15px}
+.platforms{margin-top:26px;text-align:center;color:var(--muted);line-height:2;font-size:14px}
+.platforms b{color:var(--text)}
+footer{margin-top:36px;text-align:center;color:var(--muted);font-size:13px;line-height:1.9}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-3px;margin-inline-end:8px}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media(max-width:560px){button{width:100%}.card img{width:100%}}
+</style>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+<main>
+  <div class="logo">ELHOSSDL</div>
+  <h1>حمّل <span class="grad">فيديوهاتك</span><br>من أي منصة</h1>
+  <p class="sub">الصق الرابط، اختر الجودة أو الصوت فقط، وحمّل. للاستخدام مع المحتوى الذي تملكه أو لديك ترخيص بتحميله فقط.</p>
+
+  <section class="panel" aria-label="تحميل فيديو">
+    <form id="resolveForm" class="row">
+      <input id="url" type="url" required placeholder="https://…" aria-label="رابط الفيديو" autocomplete="off">
+      <button id="resolveBtn" type="submit">فحص الرابط</button>
+      <button id="pasteBtn" type="button" class="ghost">لصق</button>
+    </form>
+
+    <label class="rights">
+      <input id="rights" type="checkbox">
+      <span>أؤكد أنني أملك هذا المحتوى أو لديّ ترخيص بتحميله، وأفهم أن المحتوى الخاص أو المحمي بـDRM لن يُعالج.</span>
+    </label>
+
+    <div id="msg" class="msg" role="alert"></div>
+
+    <div id="card" class="card">
+      <img id="thumb" alt="صورة الفيديو المصغرة">
+      <div class="meta">
+        <h2 id="title"></h2>
+        <p id="details"></p>
+        <div class="row" style="margin-top:14px">
+          <select id="quality" aria-label="الجودة"></select>
+          <button id="dlBtn" type="button">تحميل</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="platforms"><b>YouTube</b> · <b>TikTok</b> · <b>Instagram</b> · <b>X</b> · <b>Facebook</b> · <b>Vimeo</b> · <b>Archive.org</b> · روابط مباشرة وغيرها</p>
+
+  <footer>
+    حدود الخطة المجانية: فيديو حتى ٦٠ دقيقة و٤٠٠ ميجا، وأول طلب بعد فترة خمول قد يستغرق وقتاً أطول لأن الخادم يستيقظ.<br>
+    للإبلاغ عن محتوى أو طلب إزالة: تواصل مع مالك الموقع مع رابط المحتوى وإثبات الحقوق.
+  </footer>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const msg = (text, kind="err") => { const m=$("msg"); m.textContent=text; m.className="msg "+kind; };
+const clearMsg = () => { $("msg").className="msg"; $("msg").textContent=""; };
+let currentUrl = "";
+
+$("rights").checked = localStorage.getItem("elhossdl-rights")==="1";
+$("rights").addEventListener("change", e => localStorage.setItem("elhossdl-rights", e.target.checked?"1":"0"));
+
+$("pasteBtn").onclick = async () => {
+  try { $("url").value = await navigator.clipboard.readText(); }
+  catch { msg("لم يسمح المتصفح بالوصول للحافظة. الصق الرابط يدوياً."); }
+};
+
+function fmtSize(b){ if(!b) return ""; const mb=b/1048576; return " · ~"+(mb>=100?Math.round(mb):mb.toFixed(1))+" ميجا"; }
+function fmtDur(s){ if(!s) return ""; s=Math.round(s); const m=Math.floor(s/60), r=s%60; return m+":"+(r<10?"0":"")+r; }
+
+$("resolveForm").onsubmit = async e => {
+  e.preventDefault(); clearMsg(); $("card").classList.remove("show");
+  const btn=$("resolveBtn"); btn.disabled=true; btn.innerHTML='<span class="spin"></span>جارٍ الفحص…';
+  currentUrl = $("url").value.trim();
+  try {
+    const r = await fetch("/api/resolve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:currentUrl})});
+    const data = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(data.error || "حدثت مشكلة أثناء الفحص. حاول مرة أخرى.");
+    $("title").textContent = data.title;
+    $("details").textContent = [data.platform, data.uploader, fmtDur(data.duration)].filter(Boolean).join(" · ");
+    $("thumb").src = data.thumbnail || "";
+    $("thumb").style.display = data.thumbnail ? "" : "none";
+    const q = $("quality"); q.innerHTML="";
+    (data.qualities.length?data.qualities:[{height:720}]).forEach(x=>{
+      const o=document.createElement("option"); o.value=x.height;
+      o.textContent="فيديو "+x.height+"p"+fmtSize(x.filesize); q.appendChild(o);
+    });
+    if(data.has_audio){ const o=document.createElement("option"); o.value="audio"; o.textContent="صوت فقط MP3"; q.appendChild(o); }
+    $("card").classList.add("show");
+  } catch(err){ msg(err.message); }
+  btn.disabled=false; btn.textContent="فحص الرابط";
+};
+
+$("dlBtn").onclick = async () => {
+  clearMsg();
+  if(!$("rights").checked){ msg("فعّل تأكيد الحقوق أولاً حتى نبدأ التحميل."); return; }
+  const btn=$("dlBtn"); btn.disabled=true; btn.innerHTML='<span class="spin"></span>جارٍ تجهيز الملف… قد يستغرق دقائق للفيديوهات الطويلة';
+  const sel=$("quality").value;
+  try {
+    const r = await fetch("/api/download",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({url:currentUrl,quality:sel==="audio"?null:Number(sel),audio_only:sel==="audio",rights_accepted:true})});
+    if(!r.ok){ const d=await r.json().catch(()=>({})); throw new Error(d.error||"فشل التحميل. جرّب جودة أقل."); }
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition")||"";
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(blob);
+    a.download=m?decodeURIComponent(m[1]):"elhossdl.mp4";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+    msg("تم! بدأ تنزيل الملف على جهازك.","info");
+  } catch(err){ msg(err.message); }
+  btn.disabled=false; btn.textContent="تحميل";
+};
+</script>
+</body>
+</html>

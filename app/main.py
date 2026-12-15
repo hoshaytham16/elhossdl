@@ -1,0 +1,250 @@
+"""ElhossDL — free-tier media downloader (Render Free friendly).
+
+Single service: FastAPI + yt-dlp + ffmpeg. No database, no permanent
+storage: files are downloaded to a temp dir and streamed back, then deleted.
+Only for content the user owns or is licensed to download. DRM-protected
+sources and anything requiring circumvention are refused.
+"""
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import shutil
+import socket
+import tempfile
+import unicodedata
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
+
+import yt_dlp
+from yt_dlp.utils import DownloadError, ExtractorError
+
+APP_DIR = Path(__file__).resolve().parent
+STATIC_DIR = APP_DIR / "static"
+
+# Render Free: ~512 MB RAM, ephemeral disk, sleeps when idle.
+MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "3600"))       # 60 min
+MAX_FILESIZE_MB = int(os.getenv("MAX_FILESIZE_MB", "400"))
+SOCKET_TIMEOUT = int(os.getenv("SOCKET_TIMEOUT", "30"))
+
+app = FastAPI(title="ElhossDL", version="1.0.0")
+
+
+# ---------------------------------------------------------------- helpers
+def _is_private_host(host: str) -> bool:
+    if host in {"localhost"} or host.endswith(".local"):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False  # let yt-dlp surface the real network error
+    private_nets = [ipaddress.ip_network(n) for n in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+        "127.0.0.0/8", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
+    )]
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if any(ip in net for net in private_nets):
+            return True
+    return False
+
+
+def validate_url(url: str) -> str:
+    url = (url or "").strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(422, "الرابط غير صحيح. الصق رابط فيديو كامل يبدأ بـ https://")
+    if _is_private_host(parsed.hostname):
+        raise HTTPException(422, "هذا الرابط يشير إلى شبكة داخلية ولا يمكن معالجته.")
+    return url
+
+
+def friendly_error(exc: Exception) -> tuple[int, str]:
+    msg = str(exc).lower()
+    if "drm" in msg or "protected" in msg:
+        return 403, "هذا المحتوى محمي بـDRM ولا يمكن تحميله."
+    if "sign in to confirm" in msg or "not a bot" in msg or "captcha" in msg:
+        return 502, ("المنصة طلبت إثبات أن الطلب ليس آلياً وحظرت عنوان الخادم مؤقتاً. "
+                     "جرّب لاحقاً أو جرّب رابطاً آخر — هذا يحدث كثيراً مع YouTube على الخوادم المجانية.")
+    if "private" in msg or "login required" in msg or "sign in" in msg or "cookies" in msg:
+        return 403, "هذا المحتوى خاص أو يتطلب تسجيل دخول، ولا نعالج المحتوى الخاص."
+    if "age" in msg and ("restrict" in msg or "confirm" in msg):
+        return 403, "هذا المحتوى مقيّد بالعمر ويتطلب تسجيل دخول، فلا يمكن تحميله هنا."
+    if "unsupported url" in msg or "no suitable extractor" in msg:
+        return 422, "هذه المنصة أو هذا الرابط غير مدعوم حالياً."
+    if "video unavailable" in msg or "not available" in msg or "removed" in msg or "404" in msg:
+        return 404, "الفيديو غير متاح: ربما حُذف أو أن الرابط خطأ."
+    if "max-filesize" in msg or "larger than" in msg or "file is larger" in msg:
+        return 413, f"حجم الملف أكبر من حد الخطة المجانية ({MAX_FILESIZE_MB} ميجا). اختر جودة أقل."
+    if "timed out" in msg or "timeout" in msg:
+        return 504, "انتهت مهلة الاتصال بالمنصة. حاول مرة أخرى."
+    return 502, "تعذّر جلب هذا الرابط من المنصة. تأكد من الرابط وحاول مرة أخرى."
+
+
+def safe_filename(title: str, ext: str) -> str:
+    title = unicodedata.normalize("NFKC", title or "elhossdl")
+    title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", title).strip()
+    title = re.sub(r"\s+", " ", title)[:80].strip() or "elhossdl"
+    return f"{title}.{ext}"
+
+
+def base_opts() -> dict:
+    return {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "socket_timeout": SOCKET_TIMEOUT,
+        "retries": 2,
+        "fragment_retries": 2,
+        "concurrent_fragment_downloads": 2,  # gentle on 512 MB RAM
+    }
+
+
+def extract(url: str, download: bool = False, extra: dict | None = None) -> dict:
+    opts = {**base_opts(), **(extra or {})}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(url, download=download)
+
+
+def check_limits(info: dict) -> None:
+    if info.get("is_drm") or info.get("drm"):
+        raise HTTPException(403, "هذا المحتوى محمي بـDRM ولا يمكن تحميله.")
+    duration = info.get("duration")
+    if duration and duration > MAX_DURATION_SEC:
+        raise HTTPException(
+            413,
+            f"مدة الفيديو أطول من حد الخطة المجانية ({MAX_DURATION_SEC // 60} دقيقة).",
+        )
+
+
+# ---------------------------------------------------------------- models
+class ResolveIn(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+
+
+class DownloadIn(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    quality: int | None = Field(default=None, ge=144, le=4320)  # max height
+    audio_only: bool = False
+    rights_accepted: bool = False
+
+
+# ---------------------------------------------------------------- routes
+@app.get("/health")
+def health() -> dict:
+    return {"ok": True, "service": "elhossdl", "yt_dlp": yt_dlp.version.__version__}
+
+
+@app.post("/api/resolve")
+def resolve(body: ResolveIn) -> JSONResponse:
+    url = validate_url(body.url)
+    try:
+        info = extract(url, download=False)
+    except HTTPException:
+        raise
+    except Exception as exc:  # yt-dlp raises many shapes
+        status, message = friendly_error(exc)
+        raise HTTPException(status, message) from exc
+    if info.get("entries"):  # playlist slipped through: take first item only
+        entries = [e for e in info["entries"] if e]
+        if not entries:
+            raise HTTPException(404, "لم نجد فيديو في هذا الرابط.")
+        info = entries[0]
+    check_limits(info)
+
+    heights: dict[int, dict] = {}
+    has_audio = False
+    for fmt in info.get("formats") or []:
+        if fmt.get("acodec") not in (None, "none"):
+            has_audio = True
+        height = fmt.get("height")
+        if height and fmt.get("vcodec") not in (None, "none"):
+            size = fmt.get("filesize") or fmt.get("filesize_approx")
+            prev = heights.get(height)
+            if prev is None or (size and (not prev["filesize"] or size > prev["filesize"])):
+                heights[height] = {"height": height, "filesize": size, "ext": fmt.get("ext")}
+    qualities = [heights[h] for h in sorted(heights, reverse=True)]
+
+    return JSONResponse({
+        "title": info.get("title") or "بدون عنوان",
+        "duration": info.get("duration"),
+        "thumbnail": info.get("thumbnail"),
+        "uploader": info.get("uploader") or info.get("channel"),
+        "platform": info.get("extractor_key") or info.get("extractor"),
+        "qualities": qualities,
+        "has_audio": has_audio,
+        "max_filesize_mb": MAX_FILESIZE_MB,
+        "max_duration_min": MAX_DURATION_SEC // 60,
+    })
+
+
+@app.post("/api/download")
+def download(body: DownloadIn) -> FileResponse:
+    if not body.rights_accepted:
+        raise HTTPException(403, "يجب تأكيد أن لديك حق تحميل هذا المحتوى أولاً.")
+    url = validate_url(body.url)
+
+    tmpdir = tempfile.mkdtemp(prefix="elhossdl-")
+    cleanup = BackgroundTask(shutil.rmtree, tmpdir, ignore_errors=True)
+    try:
+        if body.audio_only:
+            fmt = "bestaudio/best"
+            postprocessors = [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }]
+            merge_format = None
+        else:
+            cap = body.quality or 720
+            fmt = (f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]"
+                   f"/best[height<={cap}][ext=mp4]/best[height<={cap}]/best")
+            postprocessors = []
+            merge_format = "mp4"
+
+        opts = {
+            "format": fmt,
+            "outtmpl": str(Path(tmpdir) / "media.%(ext)s"),
+            "max_filesize": MAX_FILESIZE_MB * 1024 * 1024,
+            "postprocessors": postprocessors,
+        }
+        if merge_format:
+            opts["merge_output_format"] = merge_format
+
+        info = extract(url, download=True, extra=opts)
+        check_limits(info)
+    except HTTPException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        status, message = friendly_error(exc)
+        raise HTTPException(status, message) from exc
+
+    files = [p for p in Path(tmpdir).iterdir() if p.is_file() and p.stat().st_size > 0]
+    if not files:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise HTTPException(502, "اكتمل الطلب لكن لم يصل ملف. جرّب جودة أقل.")
+    path = max(files, key=lambda p: p.stat().st_size)
+    if path.stat().st_size > MAX_FILESIZE_MB * 1024 * 1024:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise HTTPException(413, f"حجم الملف أكبر من حد الخطة المجانية ({MAX_FILESIZE_MB} ميجا). اختر جودة أقل.")
+
+    filename = safe_filename(info.get("title") or "elhossdl", path.suffix.lstrip(".") or "mp4")
+    media_type = "audio/mpeg" if path.suffix == ".mp3" else "video/mp4"
+    return FileResponse(path, media_type=media_type, filename=filename, background=cleanup)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
+    return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
