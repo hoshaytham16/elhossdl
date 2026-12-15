@@ -362,7 +362,6 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
       <span><b>Elhoss Downloader</b><small data-i18n="brandSub"></small></span>
     </a>
     <button class="icon-btn" id="installBtn" hidden></button>
-    <button class="icon-btn" id="paletteBtn" aria-keyshortcuts="Control+K"></button>
     <button class="icon-btn" id="shareAppBtn"></button>
     <button class="icon-btn" id="qrAppBtn"></button>
     <button class="icon-btn" id="langBtn"></button>
@@ -664,7 +663,7 @@ defQuality:"الجودة الافتراضية",qBest:"الأفضل المتاح�
 tplHint:"المتغيرات المتاحة: {title} العنوان، {quality} الجودة، {platform} المنصة، {date} التاريخ. اتركه فارغًا للاسم الافتراضي.",
 themeTitle:"سمة الألوان",themeSpace:"فضائي",themeViolet:"بنفسجي",themeEmerald:"زمردي",themeSunset:"غروب",
 footerNote:"حمّل فقط ما لديك الحق في تحميله. مكتبتك وإعداداتك تبقى على جهازك.",
-install:"تثبيت التطبيق",palette:"الأوامر",shareApp:"مشاركة",qrApp:"QR",langName:"English",help:"مساعدة",
+install:"تثبيت التطبيق",shareApp:"مشاركة",qrApp:"QR",langName:"English",help:"مساعدة",
 paletteTitle:"لوحة الأوامر",palettePh:"ابحث عن أمر…",close:"إغلاق",helpTitle:"اختصارات لوحة المفاتيح",
 copied:"تم النسخ ✓",copyFail:"تعذّر النسخ تلقائيًا.",shareFail:"تعذّرت المشاركة — انسخ الرابط بدلًا من ذلك.",
 clipboardDenied:"لم يسمح المتصفح بالوصول للحافظة. الصق يدويًا بـ Ctrl+V.",
@@ -714,7 +713,7 @@ defQuality:"Default quality",qBest:"Best available",tplLabel:"Filename template"
 tplHint:"Available variables: {title}, {quality}, {platform}, {date}. Leave empty for the default name.",
 themeTitle:"Color theme",themeSpace:"Space",themeViolet:"Violet",themeEmerald:"Emerald",themeSunset:"Sunset",
 footerNote:"Only download what you have the right to download. Your library and settings stay on your device.",
-install:"Install app",palette:"Commands",shareApp:"Share",qrApp:"QR",langName:"العربية",help:"Help",
+install:"Install app",shareApp:"Share",qrApp:"QR",langName:"العربية",help:"Help",
 paletteTitle:"Command palette",palettePh:"Search for a command…",close:"Close",helpTitle:"Keyboard shortcuts",
 copied:"Copied ✓",copyFail:"Couldn't copy automatically.",shareFail:"Sharing failed — copy the link instead.",
 clipboardDenied:"The browser blocked clipboard access. Paste manually with Ctrl+V.",
@@ -747,7 +746,7 @@ share:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="
 qr:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h6v6H4zM6 6v2h2V6zM14 4h6v6h-6zM16 6v2h2V6zM4 14h6v6H4zM6 16v2h2v-2zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2zM16 16h2v2h-2z"/></svg>',
 globe:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.7 2.6 4 5.7 4 9s-1.3 6.4-4 9c-2.7-2.6-4-5.7-4-9s1.3-6.4 4-9z"/></svg>',
 help:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.3A2.6 2.6 0 1 1 12 12.6V14"/><circle cx="12" cy="17.2" r=".6" fill="currentColor"/></svg>',
-cmd:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m8 6-5 6 5 6M16 6l5 6-5 6"/></svg>',
+
 install:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.5-4.5M12 14 7.5 9.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>',
 copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
 image:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m4 17 5-4 4 3 3-2 4 3"/></svg>',
@@ -1431,7 +1430,6 @@ function renderCommands(){
 }
 function openPalette(){$("paletteInput").value="";cmdActive=0;
   renderCommands();openOverlay("paletteOverlay")}
-$("paletteBtn").addEventListener("click",openPalette);
 $("paletteInput").addEventListener("input",()=>{cmdActive=0;renderCommands()});
 $("paletteInput").addEventListener("keydown",e=>{
   if(e.key==="ArrowDown"){e.preventDefault();
@@ -1476,8 +1474,6 @@ function applyI18n(){
   $("dropVeil").textContent=t("dropHere");
   $("singleHint").innerHTML=esc(t("singleHint"));
   $("installBtn").innerHTML=btnHTML(IC.install,t("install"));
-  $("paletteBtn").innerHTML=btnHTML(IC.cmd,t("palette"));
-  $("paletteBtn").setAttribute("aria-label",t("palette")+" (Ctrl+K)");
   $("shareAppBtn").innerHTML=btnHTML(IC.share,t("shareApp"));
   $("qrAppBtn").innerHTML=btnHTML(IC.qr,t("qrApp"));
   $("langBtn").innerHTML=btnHTML(IC.globe,t("langName"));
