@@ -8,10 +8,12 @@ sources and anything requiring circumvention are refused.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import shutil
 import socket
+import subprocess
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -33,6 +35,11 @@ STATIC_DIR = APP_DIR / "static"
 MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "3600"))       # 60 min
 MAX_FILESIZE_MB = int(os.getenv("MAX_FILESIZE_MB", "400"))
 SOCKET_TIMEOUT = int(os.getenv("SOCKET_TIMEOUT", "30"))
+# Compatibility transcode budget (only used when no H.264/AAC source exists):
+# roughly 10 minutes of 720p, scaled by pixel count, on a small free host.
+TRANSCODE_MAX_PIXEL_SECONDS = int(os.getenv(
+    "TRANSCODE_MAX_PIXEL_SECONDS", str(1280 * 720 * 600)))
+TRANSCODE_TIMEOUT_SEC = int(os.getenv("TRANSCODE_TIMEOUT_SEC", "600"))
 
 app = FastAPI(title="ElhossDL", version="1.0.0")
 
@@ -182,6 +189,102 @@ def check_limits(info: dict) -> None:
         )
 
 
+def probe_streams(path: Path) -> dict | None:
+    """ffprobe summary of a downloaded file, or None if probing fails."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return None
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name,width,height,pix_fmt",
+             "-show_entries", "format=format_name,duration",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=60, check=True)
+        data = json.loads(out.stdout)
+    except Exception as exc:
+        print(f"[elhossdl] ffprobe failed for {path.name}: {exc}", flush=True)
+        return None
+    streams = data.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
+    fmt = data.get("format") or {}
+    try:
+        duration = float(fmt.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {
+        "video_codec": video.get("codec_name"),
+        "audio_codec": audio.get("codec_name"),
+        "width": video.get("width") or 0,
+        "height": video.get("height") or 0,
+        "pix_fmt": video.get("pix_fmt"),
+        "format_name": fmt.get("format_name") or "",
+        "duration": duration,
+    }
+
+
+def ensure_compatible_mp4(path: Path) -> Path:
+    """Guarantee a widely playable file: H.264 (yuv420p) + AAC in MP4.
+
+    Format selection already prefers H.264/AAC, so this normally no-ops.
+    If the only source was AV1/VP9 (which many Windows/phone players
+    refuse), transcode with ffmpeg when the workload fits the free-host
+    budget; beyond that budget the original is returned as an explicit
+    last resort rather than failing the download outright.
+    """
+    probe = probe_streams(path)
+    if probe is None or not probe["video_codec"]:
+        return path
+    video_ok = (probe["video_codec"] == "h264"
+                and probe["pix_fmt"] in ("yuv420p", "yuvj420p", None))
+    audio_ok = probe["audio_codec"] in ("aac", None)
+    container_ok = "mp4" in probe["format_name"]
+    if video_ok and audio_ok and container_ok:
+        return path
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("[elhossdl] ffmpeg missing; returning original file", flush=True)
+        return path
+    pixel_seconds = probe["width"] * probe["height"] * max(probe["duration"], 1)
+    if not video_ok and pixel_seconds > TRANSCODE_MAX_PIXEL_SECONDS:
+        print(f"[elhossdl] {probe['video_codec']} source too large to "
+              f"transcode on free host ({pixel_seconds:.0f} px·s); "
+              "returning original as last resort", flush=True)
+        return path
+
+    out_path = path.with_name("compatible.mp4")
+    cmd = [ffmpeg, "-y", "-v", "error", "-i", str(path),
+           "-map", "0:v:0", "-map", "0:a:0?"]
+    if video_ok:
+        cmd += ["-c:v", "copy"]
+    else:
+        cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-profile:v", "high", "-pix_fmt", "yuv420p"]
+    if audio_ok:
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", "160k"]
+    cmd += ["-movflags", "+faststart", str(out_path)]
+    print(f"[elhossdl] transcoding {probe['video_codec']}/"
+          f"{probe['audio_codec']} -> h264/aac mp4", flush=True)
+    try:
+        subprocess.run(cmd, capture_output=True, text=True,
+                       timeout=TRANSCODE_TIMEOUT_SEC, check=True)
+    except Exception as exc:
+        print(f"[elhossdl] transcode failed, returning original: {exc}",
+              flush=True)
+        out_path.unlink(missing_ok=True)
+        return path
+    if not out_path.is_file() or out_path.stat().st_size == 0:
+        out_path.unlink(missing_ok=True)
+        return path
+    path.unlink(missing_ok=True)
+    return out_path
+
+
 # ---------------------------------------------------------------- models
 class ResolveIn(BaseModel):
     url: str = Field(min_length=4, max_length=2048)
@@ -225,10 +328,18 @@ def resolve(body: ResolveIn) -> JSONResponse:
         height = fmt.get("height")
         if height and fmt.get("vcodec") not in (None, "none"):
             size = fmt.get("filesize") or fmt.get("filesize_approx")
+            # Report the H.264 size when available: that is what the
+            # compatibility-first download will actually fetch.
+            is_h264 = str(fmt.get("vcodec")).startswith(("avc", "h264"))
             prev = heights.get(height)
-            if prev is None or (size and (not prev["filesize"] or size > prev["filesize"])):
-                heights[height] = {"height": height, "filesize": size, "ext": fmt.get("ext")}
-    qualities = [heights[h] for h in sorted(heights, reverse=True)]
+            if (prev is None
+                    or (is_h264 and not prev["_h264"])
+                    or (is_h264 == prev["_h264"] and size
+                        and (not prev["filesize"] or size > prev["filesize"]))):
+                heights[height] = {"height": height, "filesize": size,
+                                   "ext": "mp4", "_h264": is_h264}
+    qualities = [{k: v for k, v in heights[h].items() if not k.startswith("_")}
+                 for h in sorted(heights, reverse=True)]
 
     return JSONResponse({
         "title": info.get("title") or "بدون عنوان",
@@ -262,10 +373,21 @@ def download(body: DownloadIn) -> FileResponse:
             merge_format = None
         else:
             cap = body.quality or 720
-            # Graduated chain: preferred mp4+m4a, then any container at the
-            # cap (webm/vp9 merges fine via ffmpeg), then progressive, then
-            # absolute best — so one missing format never sinks the request.
-            fmt = (f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]"
+            # Compatibility-first chain. Container alone is NOT enough:
+            # YouTube serves AV1/VP9 inside .mp4, and "bestvideo[ext=mp4]"
+            # happily picks AV1, which many Windows/phone players refuse
+            # to play. So prefer H.264 (avc1/h264) + AAC (mp4a) at any
+            # height up to the cap first — even if that means 1080p H.264
+            # instead of 2160p AV1 — then progressive H.264, and only as
+            # an explicit last resort any codec (ensure_compatible_mp4
+            # then transcodes it when the workload fits the free host).
+            fmt = (f"bestvideo[height<={cap}][vcodec^=avc1]+bestaudio[acodec^=mp4a]"
+                   f"/bestvideo[height<={cap}][vcodec^=avc]+bestaudio[ext=m4a]"
+                   f"/bestvideo[height<={cap}][vcodec^=h264]+bestaudio[acodec^=mp4a]"
+                   f"/bestvideo[height<={cap}][vcodec^=h264]+bestaudio"
+                   f"/best[height<={cap}][vcodec^=avc1][acodec^=mp4a]"
+                   f"/best[height<={cap}][vcodec^=h264]"
+                   f"/bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]"
                    f"/bestvideo[height<={cap}]+bestaudio"
                    f"/best[height<={cap}][ext=mp4]/best[height<={cap}]"
                    f"/bestvideo+bestaudio/best")
@@ -279,6 +401,8 @@ def download(body: DownloadIn) -> FileResponse:
         }
         if merge_format:
             opts["merge_output_format"] = merge_format
+            # moov atom first, so players can start immediately.
+            opts["postprocessor_args"] = {"merger": ["-movflags", "+faststart"]}
 
         def per_attempt(i: int) -> dict:
             sub = Path(tmpdir) / f"try{i}"
@@ -303,6 +427,8 @@ def download(body: DownloadIn) -> FileResponse:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise HTTPException(502, "اكتمل الطلب لكن لم يصل ملف. جرّب جودة أقل.")
     path = max(files, key=lambda p: p.stat().st_size)
+    if not body.audio_only:
+        path = ensure_compatible_mp4(path)
     if path.stat().st_size > MAX_FILESIZE_MB * 1024 * 1024:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise HTTPException(413, f"حجم الملف أكبر من حد الخطة المجانية ({MAX_FILESIZE_MB} ميجا). اختر جودة أقل.")
