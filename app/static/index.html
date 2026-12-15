@@ -233,12 +233,6 @@ label.lbl{display:block;font-size:.9rem;color:var(--muted);margin-bottom:7px;fon
 .inline-flex{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
 .inline-flex>div{flex:1 1 170px}
 
-/* الحقوق */
-.rights{display:flex;gap:12px;align-items:flex-start;margin-top:20px;padding:15px;border-radius:15px;cursor:pointer;
-  border:1.5px dashed color-mix(in srgb,var(--warn) 55%,transparent);background:color-mix(in srgb,var(--warn) 8%,transparent)}
-.rights input{width:23px;height:23px;flex:none;margin-top:2px;accent-color:var(--a1);cursor:pointer}
-.rights span{font-size:.94rem}
-.rights.attn{animation:shake .45s;border-style:solid}
 
 /* التقدم */
 .progress-zone{margin-top:18px;display:none;align-items:center;gap:16px}
@@ -477,11 +471,6 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
           </div>
         </div>
 
-        <label class="rights" id="rightsSingleWrap">
-          <input type="checkbox" id="rightsSingle">
-          <span data-i18n="rightsText"></span>
-        </label>
-
         <button class="btn btn-primary btn-big magnetic" id="downloadBtn"></button>
         <div class="progress-zone" id="progZone">
           <div class="ring-wrap">
@@ -516,10 +505,6 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
         <button class="btn btn-ghost" id="batchPasteBtn"></button>
         <button class="btn btn-ghost" id="batchClearBtn"></button>
       </div>
-      <label class="rights" id="rightsBatchWrap">
-        <input type="checkbox" id="rightsBatch">
-        <span data-i18n="rightsText"></span>
-      </label>
       <button class="btn btn-primary btn-big magnetic" id="batchStartBtn"></button>
       <div class="msg" id="batchMsg" role="alert"></div>
       <div class="queue" id="queue" aria-live="polite"></div>
@@ -635,13 +620,11 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
 const $=id=>document.getElementById(id);
 const REDUCED=matchMedia("(prefers-reduced-motion: reduce)").matches;
 const LS={settings:"elhoss-downloader-settings",history:"elhoss-downloader-history",
-  rights:"elhoss-downloader-rights",celebrated:"elhoss-downloader-celebrated"};
+  celebrated:"elhoss-downloader-celebrated"};
 
 /* ترحيل المفاتيح القديمة */
 (function migrate(){
   try{
-    if(localStorage.getItem(LS.rights)===null&&localStorage.getItem("elhossdl-rights")!==null)
-      localStorage.setItem(LS.rights,localStorage.getItem("elhossdl-rights"));
     if(localStorage.getItem(LS.history)===null&&localStorage.getItem("elhossdl-history")){
       const old=JSON.parse(localStorage.getItem("elhossdl-history"))||[];
       const mapped=old.map((h,i)=>({id:"old"+i+"-"+(h.ts||Date.now()),url:h.url||"",title:h.title||h.url||"",
@@ -665,9 +648,8 @@ chooseFormat:"اختر الصيغة والجودة",audioOnly:"صوت فقط",be
 trimTitle:"قصّ المقطع (اختياري)",trimStart:"البداية (دقيقة:ثانية أو ثوانٍ)",trimEnd:"النهاية (دقيقة:ثانية أو ثوانٍ)",
 clipLen:"مدة المقطع: {d}",clipFull:"سيُحمَّل المقطع كاملًا ({d})",clipBad:"تأكد أن النهاية بعد البداية وداخل مدة الفيديو.",
 subsTitle:"الترجمات",subLang:"اللغة",subFormat:"الصيغة",subDl:"تحميل الترجمة",autoSub:"تلقائية",
-rightsText:"أؤكد أن لديّ الحق في تحميل هذا المحتوى (محتواي، أو بترخيص، أو للاستخدام الشخصي المسموح به)، وأتحمل مسؤولية استخدامه.",
 downloadNow:"حمّل الآن",cancel:"إلغاء",downloading:"جارٍ التحميل…",preparing:"جارٍ التجهيز على الخادم…",
-dlDone:"تم التحميل بنجاح: {name}",dlDoneShort:"تم التحميل ✓",dlFailed:"فشل التحميل",openLibrary:"فتح المكتبة",needRights:"فعّل تأكيد الحقوق أولًا لتتمكن من التحميل.",
+dlDone:"تم التحميل بنجاح: {name}",dlDoneShort:"تم التحميل ✓",dlFailed:"فشل التحميل",openLibrary:"فتح المكتبة",
 needUrl:"الصق رابطًا صحيحًا أولًا.",badUrl:"هذا لا يبدو رابطًا صحيحًا. تأكد من الرابط وحاول مجددًا.",
 netErr:"تعذّر الاتصال بالخادم. تحقق من الإنترنت وحاول مجددًا.",serverErr:"حدث خطأ غير متوقع. حاول مجددًا بعد قليل.",
 timeoutErr:"استغرق الطلب وقتًا طويلًا. حاول مجددًا أو اختر جودة أقل.",cancelled:"تم الإلغاء.",
@@ -715,9 +697,8 @@ chooseFormat:"Choose format & quality",audioOnly:"Audio only",bestTag:"Best",app
 trimTitle:"Trim clip (optional)",trimStart:"Start (mm:ss or seconds)",trimEnd:"End (mm:ss or seconds)",
 clipLen:"Clip length: {d}",clipFull:"The full media will be downloaded ({d})",clipBad:"Make sure the end is after the start and within the duration.",
 subsTitle:"Subtitles",subLang:"Language",subFormat:"Format",subDl:"Download subtitle",autoSub:"auto",
-rightsText:"I confirm I have the right to download this content (my own content, licensed, or permitted personal use), and I am responsible for how I use it.",
 downloadNow:"Download now",cancel:"Cancel",downloading:"Downloading…",preparing:"Preparing on the server…",
-dlDone:"Downloaded successfully: {name}",dlDoneShort:"Downloaded ✓",dlFailed:"Download failed",openLibrary:"Open library",needRights:"Please confirm the rights checkbox before downloading.",
+dlDone:"Downloaded successfully: {name}",dlDoneShort:"Downloaded ✓",dlFailed:"Download failed",openLibrary:"Open library",
 needUrl:"Paste a valid link first.",badUrl:"That doesn't look like a valid link. Check it and try again.",
 netErr:"Couldn't reach the server. Check your connection and try again.",serverErr:"Something went wrong. Please try again shortly.",
 timeoutErr:"The request took too long. Try again or pick a lower quality.",cancelled:"Cancelled.",
@@ -855,10 +836,6 @@ async function apiFile(path,body,{signal,onProgress,fallbackName}={}){
 function saveBlob(blob,name){const a=document.createElement("a");
   a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();
   setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000)}
-const rightsOk=()=>$("rightsSingle").checked;
-function requireRights(wrapId){if(rightsOk())return true;
-  const w=$(wrapId);w.classList.remove("attn");void w.offsetWidth;w.classList.add("attn");
-  w.scrollIntoView({behavior:REDUCED?"auto":"smooth",block:"center"});toast(t("needRights"));return false}
 
 /* ================= الحالة والمكتبة ================= */
 let current=null;          /* نتيجة الفحص الحالية */
@@ -944,7 +921,6 @@ $("libList").addEventListener("click",async e=>{
     $("dlCard").scrollIntoView({behavior:REDUCED?"auto":"smooth"});
     resolveCurrent();
   }else if(btn.dataset.act==="again"&&item.params){
-    if(!requireRights("rightsSingleWrap"))return;
     btn.disabled=true;const old=btn.textContent;btn.textContent="…";
     try{
       const path=item.kind==="subtitle"?"/api/subtitle":item.kind==="image"?"/api/thumbnail":"/api/download";
@@ -1141,7 +1117,6 @@ function downloadBody(url,fmt,extra){
 const fmtLabel=f=>f.kind==="audio"?f.label:(f.height+"p");
 async function doSingleDownload(){
   if(!current)return;
-  if(!requireRights("rightsSingleWrap"))return;
   const{s,e,bad}=trimValues();
   if(bad){showMsg($("singleMsg"),"err",t("clipBad"));return}
   hideMsg($("singleMsg"));
@@ -1176,7 +1151,7 @@ $("progLibBtn").addEventListener("click",()=>{
 
 /* ترجمة وصورة مصغرة */
 $("subDlBtn").addEventListener("click",async()=>{
-  if(!current||!requireRights("rightsSingleWrap"))return;
+  if(!current)return;
   const lang=$("subLang").value,format=$("subFmt").value;
   const btn=$("subDlBtn");btn.disabled=true;
   try{
@@ -1190,7 +1165,7 @@ $("subDlBtn").addEventListener("click",async()=>{
   btn.disabled=false;
 });
 $("thumbDlBtn").addEventListener("click",async()=>{
-  if(!current||!requireRights("rightsSingleWrap"))return;
+  if(!current)return;
   const btn=$("thumbDlBtn");btn.disabled=true;
   try{
     const params={url:currentUrl};
@@ -1303,7 +1278,6 @@ $("batchStartBtn").addEventListener("click",()=>{
   hideMsg($("batchMsg"));
   let urls=batchUrls();
   if(!urls.length){showMsg($("batchMsg"),"err",t("batchEmpty"));return}
-  if(!requireRights("rightsBatchWrap"))return;
   if(urls.length>10){urls=urls.slice(0,10);toast(t("batchTooMany"))}
   queue=urls.map(url=>({url,state:"waiting",statusText:t("stWaiting"),pct:0,info:null}));
   renderQueue();runQueue();
@@ -1316,7 +1290,6 @@ $("queue").addEventListener("click",e=>{
     if(it.state==="waiting"){it.state="cancelled";it.statusText=t("stCancelled");renderQueue()}
     else if(it.abort)it.abort.abort();
   }else if(btn.dataset.qact==="retry"){
-    if(!requireRights("rightsBatchWrap"))return;
     it.cancelled=false;it.state="waiting";it.statusText=t("stWaiting");renderQueue();
     runQueue();
   }
@@ -1557,14 +1530,6 @@ function updateTplPreview(){
 $("tplInput").addEventListener("input",e=>{
   settings.tpl=e.target.value;saveSettings();updateTplPreview()});
 
-/* تأكيد الحقوق: مزامنة وحفظ */
-function syncRights(v){
-  $("rightsSingle").checked=v;$("rightsBatch").checked=v;
-  try{localStorage.setItem(LS.rights,v?"1":"0")}catch(e){}
-}
-$("rightsSingle").addEventListener("change",e=>syncRights(e.target.checked));
-$("rightsBatch").addEventListener("change",e=>syncRights(e.target.checked));
-
 /* ================= المؤثرات (خفيفة: حلقة rAF واحدة مشتركة) ================= */
 (function marquee(){
   const names=["YouTube","TikTok","Instagram","X (Twitter)","Facebook","Vimeo",
@@ -1681,7 +1646,6 @@ if("serviceWorker" in navigator){
 $("defQuality").value=settings.defQuality;
 $("tplInput").value=settings.tpl;
 setTheme(settings.theme);
-syncRights(localStorage.getItem(LS.rights)==="1");
 applyI18n();
 /* رابط مشاركة وارد ?url= */
 try{
