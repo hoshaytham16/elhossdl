@@ -73,9 +73,28 @@ def validate_url(url: str) -> str:
     return url
 
 
+_DRM_EXPLICIT = re.compile(
+    r"(this (video|content) is drm[ -]protected"
+    r"|requested content is drm[ -]protected"
+    r"|known to use drm protection"
+    r"|drm[ -]protected (content|video|source|stream)"
+    r"|only drm[ -]protected formats)")
+
+
+def is_explicit_drm(exc: Exception) -> bool:
+    """True only on unambiguous DRM evidence.
+
+    A bare "drm"/"protected" substring is NOT enough: YouTube runs an
+    experiment applying DRM to every video on the tv player client, and
+    yt-dlp warnings/errors mention skipped DRM formats for perfectly
+    public videos. Treating those as DRM refused public content.
+    """
+    return bool(_DRM_EXPLICIT.search(str(exc).lower()))
+
+
 def friendly_error(exc: Exception) -> tuple[int, str]:
     msg = str(exc).lower()
-    if "drm" in msg or "protected" in msg:
+    if is_explicit_drm(exc):
         return 403, "هذا المحتوى محمي بـDRM ولا يمكن تحميله."
     if "sign in to confirm" in msg or "not a bot" in msg or "captcha" in msg:
         return 502, ("المنصة طلبت إثبات أن الطلب ليس آلياً وحظرت عنوان الخادم مؤقتاً. "
@@ -140,7 +159,9 @@ YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
                  "music.youtube.com", "youtu.be", "www.youtube-nocookie.com"}
 # Player clients to retry with when YouTube hides a video or its formats
 # from the default client (SABR/region/bot walls differ per client).
-YOUTUBE_CLIENTS = ["tv", "android_vr", "ios", "mweb", "web"]
+# tv last: YouTube sometimes applies DRM to ALL videos on the tv client
+# (yt-dlp issue 12563), so it is the least trustworthy fallback.
+YOUTUBE_CLIENTS = ["android_vr", "ios", "mweb", "web", "tv"]
 
 
 def extract_with_fallbacks(url: str, download: bool = False,
@@ -157,7 +178,7 @@ def extract_with_fallbacks(url: str, download: bool = False,
     if host in YOUTUBE_HOSTS:
         attempts += [{"extractor_args": {"youtube": {"player_client": [c]}}}
                      for c in YOUTUBE_CLIENTS]
-    last_exc: Exception | None = None
+    errors: list[Exception] = []
     for i, attempt in enumerate(attempts):
         opts = {**attempt, **(extra or {})}
         if per_attempt is not None:
@@ -165,21 +186,35 @@ def extract_with_fallbacks(url: str, download: bool = False,
         try:
             return extract(url, download=download, extra=opts)
         except Exception as exc:  # yt-dlp raises many shapes
-            last_exc = exc
+            errors.append(exc)
             print(f"[elhossdl] attempt {i} ({attempt or 'default'}) failed: {exc}",
                   flush=True)
             msg = str(exc).lower()
-            # No point retrying other clients for these.
-            if any(k in msg for k in ("drm", "private video", "login required",
+            # No point retrying other clients for these. DRM is NOT in
+            # this list: one client (notably tv) can report DRM for a
+            # public video while another serves it fine, so every
+            # client gets its chance before we classify.
+            if any(k in msg for k in ("private video", "login required",
                                       "unsupported url", "max-filesize",
                                       "file is larger")):
                 break
-    assert last_exc is not None
-    raise last_exc
+    assert errors
+    # Classify from the aggregate: only call it DRM when EVERY attempt
+    # said so explicitly; otherwise surface the last non-DRM error,
+    # which names the real blocker (bot wall, region, format, ...).
+    non_drm = [e for e in errors if not is_explicit_drm(e)]
+    raise non_drm[-1] if non_drm else errors[-1]
 
 
 def check_limits(info: dict) -> None:
-    if info.get("is_drm") or info.get("drm"):
+    # Refuse as DRM only with unambiguous evidence: an explicit flag
+    # AND no playable (non-DRM) format on offer. A stray is_drm/drm
+    # flag next to ordinary formats (seen on public YouTube videos via
+    # the tv-client DRM experiment) must not refuse public content.
+    formats = info.get("formats") or []
+    has_playable = any(f.get("has_drm") is False for f in formats)
+    all_drm = bool(formats) and all(f.get("has_drm") for f in formats)
+    if all_drm or ((info.get("is_drm") or info.get("drm")) and not has_playable):
         raise HTTPException(403, "هذا المحتوى محمي بـDRM ولا يمكن تحميله.")
     duration = info.get("duration")
     if duration and duration > MAX_DURATION_SEC:
