@@ -245,6 +245,36 @@ def collect_subtitles(info: dict) -> list[dict]:
     return out
 
 
+POT_BASE_URL = os.getenv("POT_BASE_URL", "http://127.0.0.1:4416")
+
+
+class _PotLogger:
+    """Surface PO-token activity in server logs (never the token itself).
+
+    yt-dlp/plugin debug lines like "[youtube] [pot:bgutil:http]
+    Generating a gvs PO Token ..." prove the provider is actually used;
+    everything else stays quiet.
+    """
+
+    def _emit(self, msg: str) -> None:
+        if "PO Token" in msg or "[pot" in msg:
+            # Strip anything token-shaped defensively before logging.
+            safe = re.sub(r"[A-Za-z0-9_\-]{40,}", "<redacted>", str(msg))
+            print(f"[elhoss-downloader] {safe}", flush=True)
+
+    def debug(self, msg: str) -> None:
+        self._emit(msg)
+
+    def info(self, msg: str) -> None:
+        self._emit(msg)
+
+    def warning(self, msg: str) -> None:
+        self._emit(msg)
+
+    def error(self, msg: str) -> None:
+        self._emit(msg)
+
+
 def base_opts() -> dict:
     return {
         "quiet": True,
@@ -254,11 +284,25 @@ def base_opts() -> dict:
         "retries": 2,
         "fragment_retries": 2,
         "concurrent_fragment_downloads": 2,  # gentle on 512 MB RAM
+        "logger": _PotLogger(),
+        # bgutil PO-token provider running beside this app (see
+        # Dockerfile/start.sh). Helps YouTube treat requests from the
+        # datacenter IP as legitimate; tokens are cached by the
+        # provider, so this does not slow every request.
+        "extractor_args": {
+            "youtubepot-bgutilhttp": {"base_url": [POT_BASE_URL]},
+        },
     }
 
 
 def extract(url: str, download: bool = False, extra: dict | None = None) -> dict:
     opts = {**base_opts(), **(extra or {})}
+    # Deep-merge extractor_args so per-attempt player_client choices do
+    # not clobber the PO-token provider config from base_opts.
+    merged_args = {k: dict(v) for k, v in base_opts()["extractor_args"].items()}
+    for key, val in ((extra or {}).get("extractor_args") or {}).items():
+        merged_args.setdefault(key, {}).update(val)
+    opts["extractor_args"] = merged_args
     with yt_dlp.YoutubeDL(opts) as ydl:
         return ydl.extract_info(url, download=download)
 
@@ -269,7 +313,10 @@ YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
 # from the default client (SABR/region/bot walls differ per client).
 # tv last: YouTube sometimes applies DRM to ALL videos on the tv client
 # (yt-dlp issue 12563), so it is the least trustworthy fallback.
-YOUTUBE_CLIENTS = ["android_vr", "ios", "mweb", "web", "tv"]
+# web/mweb first: they are the clients that actually consume PO tokens
+# from the bgutil provider, which is our main defence against the
+# datacenter-IP bot wall. tv stays last (DRM experiment, see above).
+YOUTUBE_CLIENTS = ["web", "mweb", "android_vr", "ios", "tv"]
 
 
 def extract_with_fallbacks(url: str, download: bool = False,
@@ -611,8 +658,15 @@ class ThumbnailIn(BaseModel):
 # ---------------------------------------------------------------- routes
 @app.get("/health")
 def health() -> dict:
+    pot_ok = False
+    try:
+        with urllib.request.urlopen(f"{POT_BASE_URL}/ping", timeout=2) as r:
+            pot_ok = r.status == 200
+    except Exception:
+        pot_ok = False
     return {"ok": True, "service": "Elhoss Downloader",
-            "yt_dlp": yt_dlp.version.__version__}
+            "yt_dlp": yt_dlp.version.__version__,
+            "pot_provider": pot_ok}
 
 
 @app.post("/api/resolve")

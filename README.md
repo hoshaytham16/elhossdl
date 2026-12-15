@@ -52,6 +52,18 @@ pinned: false
 
 كل دفع جديد يعيد البناء تلقائياً، فيتحدّث yt-dlp مع كل نشر.
 
+## حظر YouTube الآلي وPO Token
+
+YouTube يحظر عناوين خوادم مراكز البيانات أحياناً برسالة «Sign in to
+confirm you're not a bot». لذلك تعمل داخل نفس الحاوية خدمة
+[bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider)
+(خادم Deno على `127.0.0.1:4416` لا يُعرَض خارجياً + إضافة yt-dlp) لتوليد
+Proof-of-Origin tokens تجعل الطلبات تبدو شرعية، من غير كوكيز حساب.
+يبدأ تلقائياً عبر `start.sh`، وحالته تظهر في `/health` بحقل
+`pot_provider`، وسجلات الخادم تُظهر سطر «Generating a ... PO Token»
+عند توليد توكن فعلياً. التوكن لا يضمن تجاوز كل حظر IP، لكنه الحل
+الموثق الأول لهذه الرسالة.
+
 ## بديل: النشر على Render
 
 المجلد نفسه يعمل على Render عبر `render.yaml` (**New → Blueprint** من
