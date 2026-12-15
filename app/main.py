@@ -8,6 +8,7 @@ sources and anything requiring circumvention are refused.
 from __future__ import annotations
 
 import base64
+import contextvars
 import ipaddress
 import json
 import math
@@ -248,6 +249,10 @@ def collect_subtitles(info: dict) -> list[dict]:
 POT_BASE_URL = os.getenv("POT_BASE_URL", "http://127.0.0.1:4416")
 
 
+_POT_SEEN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "elhoss_pot_seen", default=False)
+
+
 class _PotLogger:
     """Surface PO-token activity in server logs (never the token itself).
 
@@ -258,6 +263,8 @@ class _PotLogger:
 
     def _emit(self, msg: str) -> None:
         if "PO Token" in msg or "[pot" in msg:
+            if "Generating" in msg or "Fetching" in msg:
+                _POT_SEEN.set(True)
             # Strip anything token-shaped defensively before logging.
             safe = re.sub(r"[A-Za-z0-9_\-]{40,}", "<redacted>", str(msg))
             print(f"[elhoss-downloader] {safe}", flush=True)
@@ -279,6 +286,10 @@ def base_opts() -> dict:
     return {
         "quiet": True,
         "no_warnings": True,
+        # Verbose only feeds our filtering logger (PO-token lines);
+        # without it yt-dlp never emits the debug lines that prove a
+        # token was minted, so logs could not show token use at all.
+        "verbose": True,
         "noplaylist": True,
         "socket_timeout": SOCKET_TIMEOUT,
         "retries": 2,
@@ -295,7 +306,8 @@ def base_opts() -> dict:
     }
 
 
-def extract(url: str, download: bool = False, extra: dict | None = None) -> dict:
+def extract(url: str, download: bool = False, extra: dict | None = None,
+            label: str = "default", two_phase: bool = False) -> dict:
     opts = {**base_opts(), **(extra or {})}
     # Deep-merge extractor_args so per-attempt player_client choices do
     # not clobber the PO-token provider config from base_opts.
@@ -303,54 +315,111 @@ def extract(url: str, download: bool = False, extra: dict | None = None) -> dict
     for key, val in ((extra or {}).get("extractor_args") or {}).items():
         merged_args.setdefault(key, {}).update(val)
     opts["extractor_args"] = merged_args
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(url, download=download)
+    _POT_SEEN.set(False)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            if two_phase and download:
+                # Extract first (the phase /api/resolve proves works:
+                # metadata + format URLs carrying the GVS PO token),
+                # then download from that very info dict via
+                # process_info instead of re-extracting. A second
+                # extraction is a second chance for the bot wall to
+                # fire and can hand back different (SABR/token-less)
+                # formats than the ones resolve just showed.
+                info = ydl.extract_info(url, download=False)
+                if info.get("entries"):
+                    entries = [e for e in info["entries"] if e]
+                    if not entries:
+                        raise RuntimeError("no entries in playlist result")
+                    info = entries[0]
+                ydl.process_info(info)
+                result = info
+            else:
+                result = ydl.extract_info(url, download=download)
+    except Exception as exc:
+        print(f"[elhoss-downloader] attempt client={label} "
+              f"pot_token={'yes' if _POT_SEEN.get() else 'no'} "
+              f"result=failed error={exc}", flush=True)
+        raise
+    print(f"[elhoss-downloader] attempt client={label} "
+          f"pot_token={'yes' if _POT_SEEN.get() else 'no'} "
+          f"result=ok download={download}", flush=True)
+    return result
 
 
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
                  "music.youtube.com", "youtu.be", "www.youtube-nocookie.com"}
 # Player clients to retry with when YouTube hides a video or its formats
 # from the default client (SABR/region/bot walls differ per client).
-# tv last: YouTube sometimes applies DRM to ALL videos on the tv client
-# (yt-dlp issue 12563), so it is the least trustworthy fallback.
-# web/mweb first: they are the clients that actually consume PO tokens
-# from the bgutil provider, which is our main defence against the
-# datacenter-IP bot wall. tv stays last (DRM experiment, see above).
-YOUTUBE_CLIENTS = ["web", "mweb", "android_vr", "ios", "tv"]
+# mweb/web first: they are the clients that actually consume PO tokens
+# from the bgutil provider (mweb needs a GVS token for its https
+# formats; web is SABR-only without one), which is our main defence
+# against the datacenter-IP bot wall. The default client set goes
+# after them for downloads: resolve succeeding on defaults while the
+# download bot-walls is exactly the failure this ordering avoids.
+# tv last: YouTube sometimes applies DRM to ALL videos on the tv
+# client (yt-dlp issue 12563), so it is the least trustworthy fallback.
+YOUTUBE_CLIENTS = ["mweb", "web", "android_vr", "ios", "tv"]
+# Clients for which we force PO-token fetching (fetch_pot=always) so a
+# GVS token is minted for the media URLs even when yt-dlp's auto policy
+# would skip it for this context.
+_POT_CLIENTS = {"mweb", "web", "web_safari", "web_music"}
+
+
+def _client_attempt(client: str | None) -> tuple[str, dict]:
+    if client is None:
+        return "default", {}
+    args: dict = {"player_client": [client]}
+    if client in _POT_CLIENTS:
+        args["fetch_pot"] = ["always"]
+    return client, {"extractor_args": {"youtube": args}}
 
 
 def extract_with_fallbacks(url: str, download: bool = False,
                            extra: dict | None = None,
                            per_attempt=None,
                            collect_errors: list | None = None) -> dict:
-    """Try the default extractor, then alternate YouTube player clients.
+    """Try alternate YouTube player clients until one succeeds.
 
-    per_attempt(attempt_index) may return extra opts merged for that try
-    (used by downloads to give each attempt a clean output template).
+    Downloads run two-phase (extract, then process_info on the same
+    info dict) so they reuse the exact format URLs + GVS PO token
+    that extraction produced, instead of re-extracting into a fresh
+    bot-wall roll. After the client list, mweb/web are retried once
+    more (fresh YoutubeDL instance => fresh token request) before
+    giving up; the download caller switches those late attempts to
+    progressive formats via per_attempt.
+    per_attempt(attempt_index) may return extra opts merged for that
+    try (clean output template, format chain, ...).
     The last real error is re-raised so friendly_error can name it.
     If collect_errors is given, every failed attempt's exception is
-    appended to it even when a later attempt succeeds (the subtitle
-    endpoint uses this to tell a rate-limited caption apart from a
-    missing one).
+    appended to it even when a later attempt succeeds.
     """
     host = (urlparse(url).hostname or "").lower()
-    attempts: list[dict] = [{}]
     if host in YOUTUBE_HOSTS:
-        attempts += [{"extractor_args": {"youtube": {"player_client": [c]}}}
-                     for c in YOUTUBE_CLIENTS]
+        clients: list[str | None] = (
+            ["mweb", "web", None, "android_vr", "ios", "tv"]
+            if download else
+            [None, "mweb", "web", "android_vr", "ios", "tv"])
+        if download:
+            # Fresh-token retry of the token clients at the end.
+            clients += ["mweb", "web"]
+    else:
+        clients = [None]
     errors: list[Exception] = []
-    for i, attempt in enumerate(attempts):
+    for i, client in enumerate(clients):
+        label, attempt = _client_attempt(client)
+        if i >= len(clients) - 2 and download and host in YOUTUBE_HOSTS:
+            label += "-retry"
         opts = {**attempt, **(extra or {})}
         if per_attempt is not None:
             opts.update(per_attempt(i))
         try:
-            return extract(url, download=download, extra=opts)
+            return extract(url, download=download, extra=opts, label=label,
+                           two_phase=download and host in YOUTUBE_HOSTS)
         except Exception as exc:  # yt-dlp raises many shapes
             errors.append(exc)
             if collect_errors is not None:
                 collect_errors.append(exc)
-            print(f"[elhoss-downloader] attempt {i} ({attempt or 'default'}) failed: {exc}",
-                  flush=True)
             msg = str(exc).lower()
             # No point retrying other clients for these. DRM is NOT in
             # this list: one client (notably tv) can report DRM for a
@@ -809,7 +878,29 @@ def download(body: DownloadIn) -> FileResponse:
         def per_attempt(i: int) -> dict:
             sub = Path(tmpdir) / f"try{i}"
             sub.mkdir(parents=True, exist_ok=True)
-            return {"outtmpl": str(sub / "media.%(ext)s")}
+            attempt_opts: dict = {"outtmpl": str(sub / "media.%(ext)s")}
+            if i >= 6:
+                # Fresh-token retry attempts (mweb/web again): prefer
+                # progressive single-file formats (itag 18-style muxed
+                # mp4 over plain https). They avoid SABR/DASH segment
+                # handling entirely and are the formats most likely to
+                # survive a bot-walled session; quality cap still
+                # applies, H.264/AAC still preferred.
+                if body.audio_only:
+                    attempt_opts["format"] = (
+                        "140/bestaudio[ext=m4a][protocol=https]"
+                        "/bestaudio[protocol=https]/bestaudio/best")
+                else:
+                    cap = body.quality or 720
+                    attempt_opts["format"] = (
+                        f"18[height<={cap}]"
+                        f"/best[height<={cap}][ext=mp4][protocol=https]"
+                        f"[vcodec^=avc1][acodec^=mp4a]"
+                        f"/best[height<={cap}][protocol=https]"
+                        f"[vcodec^=avc1]"
+                        f"/best[height<={cap}][protocol=https]"
+                        f"/best[protocol=https]/best")
+            return attempt_opts
 
         info = extract_with_fallbacks(url, download=True, extra=opts,
                                       per_attempt=per_attempt)
