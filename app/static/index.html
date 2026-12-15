@@ -6,19 +6,21 @@
 <title>Elhoss Downloader — محمّل الفيديو والصوت</title>
 <meta name="description" content="Elhoss Downloader: حمّل الفيديو والصوت والترجمات والصور المصغرة بجودات متعددة، فرديًا أو جماعيًا، مع قصّ المقاطع ومكتبة محلية.">
 <meta name="theme-color" content="#070b1e">
-<link rel="icon" type="image/svg+xml" href="/assets/logo.svg">
-<link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png?v=3">
+<link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=3">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=3">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Elhoss Downloader">
 <meta property="og:title" content="Elhoss Downloader">
 <meta property="og:description" content="حمّل الفيديو والصوت والترجمات بجودات متعددة — فردي وجماعي، قصّ مقاطع، ومكتبة محلية.">
-<meta property="og:image" content="/assets/og-image.jpg">
+<meta property="og:image" content="/assets/og-image.jpg?v=3">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Elhoss Downloader">
 <meta name="twitter:description" content="حمّل الفيديو والصوت والترجمات بجودات متعددة — فردي وجماعي، قصّ مقاطع، ومكتبة محلية.">
-<meta name="twitter:image" content="/assets/og-image.jpg">
+<meta name="twitter:image" content="/assets/og-image.jpg?v=3">
 <script>
 /* تطبيق اللغة والسمة قبل الرسم لتجنب الوميض */
 try{var _s=JSON.parse(localStorage.getItem("elhoss-downloader-settings")||"{}");
@@ -40,6 +42,11 @@ document.documentElement.classList.add("lite")}catch(e){}
 html[data-theme="violet"]{--bg:#120722;--bg2:#1d0b38;--a1:#a855f7;--a2:#7c3aed;--a3:#ec4899;--a4:#f472b6;--muted:#d8c8f5;--faint:#b49ede}
 html[data-theme="emerald"]{--bg:#04150f;--bg2:#07231a;--a1:#10b981;--a2:#14b8a6;--a3:#84cc16;--a4:#22d3ee;--muted:#bfe8d8;--faint:#8fc9b4}
 html[data-theme="sunset"]{--bg:#1a0a12;--bg2:#2a0f1c;--a1:#f97316;--a2:#ef4444;--a3:#ec4899;--a4:#facc15;--muted:#f3cfc0;--faint:#d8a68f}
+/* اللوجو يتلوّن بتدرّج السمة المختارة (الأيقونات تبقى بالألوان الأصلية) */
+.logo-img{transition:filter .6s ease}
+html[data-theme="violet"] .logo-img{filter:hue-rotate(55deg) saturate(1.05)}
+html[data-theme="emerald"] .logo-img{filter:hue-rotate(-105deg)}
+html[data-theme="sunset"] .logo-img{filter:hue-rotate(130deg) saturate(1.1)}
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth}
 body{background:var(--bg);color:var(--text);font-family:"Segoe UI",Tahoma,"Noto Kufi Arabic",system-ui,-apple-system,sans-serif;
@@ -83,7 +90,7 @@ header{position:sticky;top:0;z-index:50;backdrop-filter:blur(10px);-webkit-backd
 
 /* ===== الهيرو ===== */
 .hero{text-align:center;padding:52px 8px 30px;position:relative}
-.hero-logo{width:128px;height:128px;border-radius:32px;margin:0 auto 18px;display:block;
+.hero-logo{width:144px;height:144px;border-radius:36px;margin:0 auto 18px;display:block;
   box-shadow:0 24px 60px color-mix(in srgb,var(--a1) 55%,transparent),0 0 0 1px var(--stroke);
   animation:floaty 5.5s ease-in-out infinite}
 @keyframes floaty{0%,100%{transform:translateY(0) rotate(-1deg)}50%{transform:translateY(-10px) rotate(1deg)}}
@@ -323,7 +330,7 @@ footer b{color:var(--muted)}
   padding:12px 19px;font-weight:700;box-shadow:var(--shadow);animation:pop .35s cubic-bezier(.2,.9,.3,1.4);max-width:100%;text-align:center}
 #confetti{position:fixed;inset:0;z-index:110;pointer-events:none}
 @media(max-width:640px){
-  .hero{padding-top:36px}.hero-logo{width:104px;height:104px}
+  .hero{padding-top:36px}.hero-logo{width:112px;height:112px}
   .card{padding:17px}.brand small{display:none}
   .icon-btn{padding:8px 10px}.icon-btn .lbl-txt{display:none}
   #installBtn .lbl-txt{display:inline}
@@ -351,7 +358,7 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
 <header>
   <div class="hbar">
     <a class="brand" href="#" id="brandLink" aria-label="Elhoss Downloader">
-      <img src="/assets/logo.svg" alt="" width="44" height="44">
+      <img class="logo-img" src="/assets/logo.webp?v=3" alt="" width="44" height="44">
       <span><b>Elhoss Downloader</b><small data-i18n="brandSub"></small></span>
     </a>
     <button class="icon-btn" id="installBtn" hidden></button>
@@ -365,7 +372,7 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
 
 <main class="wrap">
   <section class="hero">
-    <img class="hero-logo" src="/assets/logo.svg" alt="Elhoss Downloader" width="128" height="128">
+    <img class="hero-logo logo-img" src="/assets/logo.webp?v=3" alt="Elhoss Downloader" width="144" height="144">
     <h1>Elhoss Downloader</h1>
     <p data-i18n="tagline"></p>
     <div class="marquee" aria-hidden="true"><div class="marquee-track" id="marqueeTrack"></div></div>
@@ -558,7 +565,7 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
   </section>
 
   <footer>
-    <img src="/assets/logo.svg" alt="" width="52" height="52">
+    <img class="logo-img" src="/assets/logo.webp?v=3" alt="" width="52" height="52">
     <div><b>Elhoss Downloader</b></div>
     <p data-i18n="footerNote"></p>
   </footer>
@@ -567,7 +574,7 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
 <!-- لوحة الأوامر -->
 <div class="overlay" id="paletteOverlay" role="dialog" aria-modal="true">
   <div class="modal">
-    <h3><img src="/assets/logo.svg" alt=""><span data-i18n="paletteTitle"></span></h3>
+    <h3><img class="logo-img" src="/assets/logo.webp?v=3" alt=""><span data-i18n="paletteTitle"></span></h3>
     <input type="text" id="paletteInput" autocomplete="off">
     <div class="cmd-list" id="cmdList" role="listbox"></div>
   </div>
@@ -576,7 +583,7 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
 <!-- المساعدة -->
 <div class="overlay" id="helpOverlay" role="dialog" aria-modal="true">
   <div class="modal">
-    <h3><img src="/assets/logo.svg" alt=""><span data-i18n="helpTitle"></span></h3>
+    <h3><img class="logo-img" src="/assets/logo.webp?v=3" alt=""><span data-i18n="helpTitle"></span></h3>
     <table class="help-table" id="helpTable"></table>
     <button class="btn btn-primary btn-big" data-close="helpOverlay" data-i18n="close"></button>
   </div>
@@ -585,7 +592,7 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
 <!-- QR -->
 <div class="overlay" id="qrOverlay" role="dialog" aria-modal="true">
   <div class="modal qr-box">
-    <h3 style="justify-content:center"><img src="/assets/logo.svg" alt=""><span id="qrTitle"></span></h3>
+    <h3 style="justify-content:center"><img class="logo-img" src="/assets/logo.webp?v=3" alt=""><span id="qrTitle"></span></h3>
     <canvas id="qrCanvas" width="280" height="280"></canvas>
     <p class="qr-url" id="qrUrl"></p>
     <div class="row-btns" style="justify-content:center">
@@ -881,7 +888,7 @@ function renderLibrary(){
     (!q||(x.title+" "+x.platform+" "+x.filename).toLowerCase().includes(q)));
   const box=$("libList");
   if(!list.length){
-    box.innerHTML=`<div class="empty"><img src="/assets/logo.svg" alt=""><div>${esc(h.length?t("libNoMatch"):t("libEmpty"))}</div></div>`;
+    box.innerHTML=`<div class="empty"><img class="logo-img" src="/assets/logo.webp?v=3" alt=""><div>${esc(h.length?t("libNoMatch"):t("libEmpty"))}</div></div>`;
     return;
   }
   box.innerHTML=list.map(x=>{
@@ -1207,7 +1214,7 @@ function renderQueue(){
   <div class="q-item ${it.state}" data-i="${i}">
     ${it.info&&it.info.thumbnail
       ?`<img src="${esc(it.info.thumbnail)}" alt="" referrerpolicy="no-referrer">`
-      :`<img src="/assets/logo.svg" alt="">`}
+      :`<img class="logo-img" src="/assets/logo.webp?v=3" alt="">`}
     <div class="q-main">
       <div class="q-title">${esc(it.info?it.info.title:it.url)}</div>
       <div class="q-url">${esc(it.url)}</div>

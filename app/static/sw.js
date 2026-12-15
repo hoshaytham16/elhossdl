@@ -1,16 +1,16 @@
 /* Elhoss Downloader — service worker
    يخزّن الواجهة والأصول فقط، ولا يلمس /api/ أبدًا. */
 "use strict";
-const CACHE = "elhoss-downloader-v2";
+const CACHE = "elhoss-downloader-v3";
 const ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/assets/logo.svg",
-  "/assets/icon-192.png",
-  "/assets/icon-512.png",
-  "/assets/favicon-64.png",
-  "/assets/apple-touch-icon.png",
-  "/assets/og-image.jpg"
+  "/assets/logo.webp?v=3",
+  "/assets/icon-192.png?v=3",
+  "/assets/icon-512.png?v=3",
+  "/assets/favicon-64.png?v=3",
+  "/assets/apple-touch-icon.png?v=3",
+  "/assets/og-image.jpg?v=3"
 ];
 
 self.addEventListener("install", (event) => {

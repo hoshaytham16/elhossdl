@@ -49,14 +49,14 @@ TRANSCODE_TIMEOUT_SEC = int(os.getenv("TRANSCODE_TIMEOUT_SEC", "600"))
 MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024
 DEFAULT_NAME = "Elhoss Downloader"
 
-app = FastAPI(title="Elhoss Downloader", version="2.1.0")
+app = FastAPI(title="Elhoss Downloader", version="2.2.0")
 
 
 class TextGZipMiddleware(GZipMiddleware):
     """GZip للنصوص فقط — أبدًا لملفات التحميل (فيديو/صوت) حتى لا نهدر CPU."""
 
     _TEXT_PATHS = {"/", "/index.html", "/sw.js", "/qr.js",
-                   "/manifest.webmanifest", "/assets/logo.svg"}
+                   "/manifest.webmanifest"}
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") == "http" and scope.get("path") in self._TEXT_PATHS:
@@ -967,10 +967,12 @@ async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
 
 
 def _materialise_brand_assets() -> None:
-    """Write embedded brand PNG/JPG files into static/assets if absent.
+    """Write embedded brand files into static/assets (new or changed).
 
     The repo travels through a text-only snapshot channel, so binary
-    brand assets live base64-encoded in app/assets_data.py.
+    brand assets live base64-encoded in app/assets_data.py. Existing
+    files are refreshed when their bytes differ, so a logo update
+    reaches even a persistent filesystem.
     """
     try:
         from .assets_data import ASSETS
@@ -981,8 +983,9 @@ def _materialise_brand_assets() -> None:
         target.mkdir(parents=True, exist_ok=True)
         for name, encoded in ASSETS.items():
             dest = target / name
-            if not dest.is_file():
-                dest.write_bytes(base64.b64decode(encoded))
+            data = base64.b64decode(encoded)
+            if not dest.is_file() or dest.read_bytes() != data:
+                dest.write_bytes(data)
     except OSError as exc:
         print(f"[elhoss-downloader] brand asset write failed: {exc}", flush=True)
 
