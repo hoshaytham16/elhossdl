@@ -1,5 +1,5 @@
 ---
-title: ElhossDL
+title: Elhoss Downloader
 emoji: ⬇️
 colorFrom: indigo
 colorTo: purple
@@ -8,38 +8,62 @@ app_port: 7860
 pinned: false
 ---
 
-# ElhossDL — نسخة مجانية من غير بطاقة
+# Elhoss Downloader — نسخة مجانية من غير بطاقة
 
 محمّل وسائط عربي (RTL) بعامل yt-dlp + ffmpeg، في خدمة واحدة تعمل على
-**Hugging Face Spaces المجانية من غير بطاقة**. للمحتوى الذي تملكه أو لديك
+الاستضافة المجانية (Railway حالياً). للمحتوى الذي تملكه أو لديك
 ترخيص بتحميله فقط؛ المحتوى الخاص أو المحمي بـDRM مرفوض.
 
-## النشر على Hugging Face Spaces (الطريق الأساسي)
+## المميزات
+
+- **فيديو متوافق دائماً:** تفضيل H.264 + AAC داخل MP4، وإعادة ترميز
+  بـffmpeg عند غياب مصدر متوافق (ضمن ميزانية الاستضافة المجانية).
+- **صوت بثلاث صيغ:** MP3 (128/192/320 kbps) أو M4A أو WAV.
+- **قص قبل التحميل:** حدّد بداية ونهاية بالثواني للفيديو أو الصوت،
+  ويُقصّ المقطع بـffmpeg مع إعادة ترميز H.264/AAC للفيديو.
+- **ترجمات:** قائمة لغات الترجمة (اليدوية والتلقائية) وتحميل أي لغة
+  بصيغة SRT أو VTT.
+- **الصورة المصغرة:** تحميل أعلى صورة مصغرة جودة كملف صورة.
+- **معلومات غنية:** المشاهدات والإعجاب وتاريخ النشر والوصف ورابط
+  الصفحة الأصلي مع كل رابط. (داخل كل مجموعة ترجمات تُقدَّم العربية
+  والإنجليزية حتى لا يقصّ حدّ الـ60 لغةً شائعة.)
+- **قالب اسم ملف:** `{title}` و`{quality}` و`{platform}` و`{date}`
+  مع تعقيم كامل وحدّ لطول الاسم.
+- **عملاء مشغّل بديلون ليوتيوب** عند حجب الفيديو أو صيغه، وتصنيف
+  محافظ للمحتوى المحمي بـDRM (لا يُرفض فيديو عام بسبب تجربة DRM على
+  عميل واحد)، ورسائل خطأ عربية واضحة، وحماية من روابط الشبكات
+  الداخلية (SSRF).
+
+## النشر
+
+الخدمة تعمل حالياً على **Railway** من هذا المستودع (Docker). البدائل
+المجرّبة أدناه تعمل من المجلد نفسه من دون تغيير الكود.
+
+### بديل: Hugging Face Spaces (من غير بطاقة)
 
 1. في [huggingface.co](https://huggingface.co) اعمل حساباً مجانياً، ثم
-   **New Space** واختر اسماً مثل `elhossdl` وSDK = **Docker** والخطة
-   المجانية (CPU basic).
+   **New Space** واختر اسماً مثل `elhoss-downloader` وSDK = **Docker**
+   والخطة المجانية (CPU basic).
 2. ارفع ملفات هذا المجلد إلى مستودع الـSpace (من واجهة الويب:
    **Files → Add file → Upload files**، أو بـgit). ترويسة YAML في أول
    هذا الملف تضبط الـSpace على Docker والمنفذ 7860 تلقائياً.
 3. انتظر أول بناء (عدة دقائق)، ثم افتح رابط
-   `https://<username>-elhossdl.hf.space`.
+   `https://<username>-elhoss-downloader.hf.space`.
 
-كل دفع جديد إلى مستودع الـSpace يعيد البناء تلقائياً، فيتحدّث yt-dlp مع
-كل نشر.
+كل دفع جديد يعيد البناء تلقائياً، فيتحدّث yt-dlp مع كل نشر.
 
 ## بديل: النشر على Render
 
 المجلد نفسه يعمل على Render عبر `render.yaml` (**New → Blueprint** من
 مستودع GitHub)، لكن لاحظ أن Render قد يطلب بطاقة تحقق حتى على الخطة
-المجانية لبعض الحسابات الجديدة، ولهذا Spaces هو الطريق الأساسي هنا.
+المجانية لبعض الحسابات الجديدة.
 
 ## التشغيل محلياً
 
 ```bash
 pip install -r requirements.txt   # يحتاج ffmpeg على الجهاز
 uvicorn app.main:app --port 7860
-# أو: docker build -t elhossdl . && docker run -p 7860:7860 elhossdl
+# أو: docker build -t elhoss-downloader . && docker run -p 7860:7860 elhoss-downloader
 ```
 
 ## المتغيرات (اختيارية)
@@ -60,8 +84,8 @@ H.264 أصلاً، يُعاد ترميز الملف بـffmpeg إلى H.264/AAC 
 
 ## حدود الخطة المجانية — بصراحة
 
-- **النوم بعد الخمول:** الـSpace المجاني ينام بعد فترة بلا زيارات، وأول
-  طلب بعدها قد يستغرق وقتاً حتى يستيقظ ويعيد البناء/التشغيل.
+- **النوم/حدود الخطة المجانية:** حسب المضيف، قد تنام الخدمة بعد فترة
+  بلا زيارات أو ينتهي رصيد التجربة، وأول طلب بعدها قد يستغرق وقتاً.
 - **موارد محدودة:** لذلك الحد ٦٠ دقيقة / ٤٠٠ ميجا، وعامل واحد فقط.
   الفيديوهات الطويلة بجودة عالية قد تفشل؛ اختر جودة أقل.
 - **حظر المنصات لعناوين مراكز البيانات:** YouTube خصوصاً قد يطلب «إثبات أنك
@@ -72,10 +96,40 @@ H.264 أصلاً، يُعاد ترميز الملف بـffmpeg إلى H.264/AAC 
 
 ## API
 
-- `GET /health` — حالة الخدمة وإصدار yt-dlp.
-- `POST /api/resolve` `{ "url": "..." }` — العنوان والمدة والصورة والجودات.
-- `POST /api/download` `{ "url": "...", "quality": 720, "audio_only": false, "rights_accepted": true }`
-  — يبثّ الملف كتنزيل. `quality` أقصى ارتفاع؛ `audio_only` يعيد MP3.
+كل أخطاء الـAPI ترجع `{ "error": "رسالة عربية" }` مع كود HTTP مناسب.
+نقاط التحميل كلها تتطلب `"rights_accepted": true` (تأكيد حق التحميل)،
+وترفض المحتوى الخاص أو المحمي بـDRM وروابط الشبكات الداخلية.
+
+- `GET /health` — `{ "ok": true, "service": "Elhoss Downloader", "yt_dlp": "..." }`.
+- `POST /api/resolve` `{ "url": "..." }` — معلومات الفيديو:
+  `title, duration, thumbnail, uploader, platform,
+  qualities[{height, filesize, ext}], has_audio, max_filesize_mb,
+  max_duration_min`، إضافة إلى `view_count, like_count,
+  upload_date` (`YYYYMMDD` أو `null`)، `description` (مقصوصة عند
+  2000 حرف)، `webpage_url`، و`subtitles[{lang, name, auto}]`
+  (اليدوية أولاً ثم التلقائية، بلا تكرار، حتى 60 لغة).
+- `POST /api/download` — يبثّ الملف كتنزيل:
+  ```json
+  { "url": "...", "quality": 720, "audio_only": false,
+    "rights_accepted": true,
+    "audio_format": "mp3", "audio_bitrate": 192,
+    "start_sec": 2, "end_sec": 5,
+    "filename_template": "{title} [{quality}] {platform} {date}" }
+  ```
+  الحقول الأربعة الأخيرة اختيارية: `audio_format` ‏(`mp3`/`m4a`/`wav`،
+  مع `audio_only`)، `audio_bitrate` ‏(128/192/320، لـMP3)،
+  `start_sec`/`end_sec` لقصّ مقطع بالثواني (للفيديو والصوت؛ يُقصّ
+  بـffmpeg بعد التحميل مع إعادة ترميز H.264/AAC للفيديو)، و
+  `filename_template` لقالب اسم الملف (`{quality}` مثل `720p` أو
+  `mp3-192`، و`{date}` تاريخ اليوم `YYYY-MM-DD`) مع تعقيم كامل وحدّ
+  طول. `quality` أقصى ارتفاع للفيديو.
+- `POST /api/subtitle`
+  `{ "url": "...", "lang": "ar", "format": "srt", "rights_accepted": true }`
+  — ملف الترجمة (`srt` أو `vtt`)؛ 404 برسالة عربية إن لم توجد ترجمة
+  بهذه اللغة.
+- `POST /api/thumbnail` `{ "url": "...", "rights_accepted": true }`
+  — أعلى صورة مصغرة جودة كملف صورة (يُجلب خادمياً بفحص مضيف عام
+  ومهلة وحدّ 10 ميجا ونوع محتوى صورة فقط).
 
 ## الحقوق والإزالة
 
@@ -84,10 +138,11 @@ H.264 أصلاً، يُعاد ترميز الملف بـffmpeg إلى H.264/AAC 
 
 ---
 
-**English summary:** Single Docker service (FastAPI + yt-dlp + ffmpeg) for
-Hugging Face Spaces' free tier — no card required (Render kept as an
-alternative via `render.yaml`, though it may demand a verification card).
-Arabic RTL UI, quality/audio picker, streaming downloads, no permanent
-storage. Free-tier limits: sleeps when idle, capped downloads
-(60 min / 400 MB), and platforms such as YouTube may occasionally
-bot-block datacenter IPs.
+**English summary:** Elhoss Downloader — a single Docker service
+(FastAPI + yt-dlp + ffmpeg) on free hosting (Railway currently;
+Hugging Face Spaces and Render via `render.yaml` kept as alternatives).
+Arabic RTL UI, H.264/AAC-first video downloads, MP3/M4A/WAV audio,
+clip trimming, SRT/VTT subtitles, thumbnail download, filename
+templates, streaming downloads, no permanent storage. Free-tier
+limits: capped downloads (60 min / 400 MB), and platforms such as
+YouTube may occasionally bot-block datacenter IPs.

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: elhossdl
+    name: elhoss-downloader
     runtime: docker
     plan: free
     healthCheckPath: /health

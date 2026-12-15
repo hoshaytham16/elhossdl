@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Elhoss Downloader">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7c5cff"/>
+      <stop offset=".55" stop-color="#00b8c9"/>
+      <stop offset=".82" stop-color="#00d4b8"/>
+      <stop offset="1" stop-color="#c65c9e"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="508" height="508" rx="115" fill="url(#g)"/>
+  <rect x="8" y="8" width="496" height="496" rx="110" fill="none" stroke="#ffffff" stroke-opacity=".45" stroke-width="3"/>
+  <g fill="#ffffff">
+    <rect x="138" y="118" width="58" height="276" rx="26"/>
+    <rect x="138" y="118" width="240" height="58" rx="26"/>
+    <rect x="138" y="336" width="240" height="58" rx="26"/>
+    <rect x="138" y="227" width="120" height="58" rx="26"/>
+    <rect x="268" y="196" width="58" height="104" rx="26"/>
+    <polygon points="212,282 382,282 297,368"/>
+    <circle cx="422" cy="136" r="18"/>
+  </g>
+</svg>

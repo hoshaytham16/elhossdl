@@ -1,4 +1,4 @@
-"""ElhossDL — free-tier media downloader (Render Free friendly).
+"""Elhoss Downloader — free-tier media downloader.
 
 Single service: FastAPI + yt-dlp + ffmpeg. No database, no permanent
 storage: files are downloaded to a temp dir and streamed back, then deleted.
@@ -7,8 +7,10 @@ sources and anything requiring circumvention are refused.
 """
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -16,11 +18,14 @@ import socket
 import subprocess
 import tempfile
 import unicodedata
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -40,8 +45,10 @@ SOCKET_TIMEOUT = int(os.getenv("SOCKET_TIMEOUT", "30"))
 TRANSCODE_MAX_PIXEL_SECONDS = int(os.getenv(
     "TRANSCODE_MAX_PIXEL_SECONDS", str(1280 * 720 * 600)))
 TRANSCODE_TIMEOUT_SEC = int(os.getenv("TRANSCODE_TIMEOUT_SEC", "600"))
+MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024
+DEFAULT_NAME = "Elhoss Downloader"
 
-app = FastAPI(title="ElhossDL", version="1.0.0")
+app = FastAPI(title="Elhoss Downloader", version="2.0.0")
 
 
 # ---------------------------------------------------------------- helpers
@@ -118,6 +125,9 @@ def friendly_error(exc: Exception) -> tuple[int, str]:
                      "فتغيير الجودة لن يفيد هنا — جرّب فيديو أو رابطاً آخر.")
     if "requested format is not available" in msg or "no video formats" in msg or "format is not available" in msg:
         return 422, "الصيغة المطلوبة غير متاحة لهذا الفيديو. اختر جودة أقل أو الصوت فقط وحاول مرة أخرى."
+    if "http error 429" in msg or "too many requests" in msg:
+        return 502, ("المنصة حدّدت عدد طلبات الخادم مؤقتاً (429)، وهذا شائع مع "
+                     "الترجمات التلقائية المترجمة. انتظر قليلاً وحاول مرة أخرى.")
     if "http error 403" in msg or "403: forbidden" in msg:
         return 502, ("المنصة رفضت طلب الخادم (403). قد يكون حظراً مؤقتاً لعنوان الخادم؛ "
                      "انتظر قليلاً وحاول مرة أخرى أو جرّب رابطاً آخر.")
@@ -130,11 +140,76 @@ def friendly_error(exc: Exception) -> tuple[int, str]:
     return 502, "تعذّر جلب هذا الرابط من المنصة. تأكد من الرابط وحاول مرة أخرى."
 
 
+def _sanitize_stem(text: str, max_len: int = 80) -> str:
+    text = unicodedata.normalize("NFKC", text or "")
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    return text[:max_len].strip(" .")
+
+
 def safe_filename(title: str, ext: str) -> str:
-    title = unicodedata.normalize("NFKC", title or "elhossdl")
-    title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", title).strip()
-    title = re.sub(r"\s+", " ", title)[:80].strip() or "elhossdl"
-    return f"{title}.{ext}"
+    stem = _sanitize_stem(title or DEFAULT_NAME) or DEFAULT_NAME
+    return f"{stem}.{ext}"
+
+
+def templated_filename(template: str | None, *, title: str | None,
+                       quality_label: str, platform: str | None,
+                       ext: str) -> str:
+    """Apply a user filename template safely.
+
+    Only the four known placeholders are substituted (plain string
+    replacement, never str.format, so braces/format specs in the
+    template or title cannot do anything), then the whole stem is
+    sanitized: path separators and illegal characters removed, no
+    leading/trailing dots, length capped. The real extension of the
+    produced file is always appended by us.
+    """
+    if not template or not template.strip():
+        return safe_filename(title or DEFAULT_NAME, ext)
+    rendered = template
+    for placeholder, value in (
+            ("{title}", title or DEFAULT_NAME),
+            ("{quality}", quality_label),
+            ("{platform}", platform or "video"),
+            ("{date}", date.today().isoformat())):
+        rendered = rendered.replace(placeholder, str(value))
+    # A template ending in a media extension would double it.
+    rendered = re.sub(r"\.(mp4|mp3|m4a|wav|webm|mkv|mov)$", "",
+                      rendered.strip(), flags=re.IGNORECASE)
+    stem = _sanitize_stem(rendered, max_len=100)
+    if not stem:
+        return safe_filename(title or DEFAULT_NAME, ext)
+    return f"{stem}.{ext}"
+
+
+def collect_subtitles(info: dict) -> list[dict]:
+    """Subtitle languages for resolve: manual first, then automatic,
+    de-duplicated by language code, capped at 60."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    # Within each group, Arabic/English first: automatic captions can
+    # list 100+ languages, and a plain first-60 cut would drop common
+    # languages that happen to sort late alphabetically.
+    priority = {"ar": 0, "en": 1, "en-orig": 2}
+    for key, auto in (("subtitles", False), ("automatic_captions", True)):
+        subs = info.get(key)
+        if not isinstance(subs, dict):
+            continue
+        ordered = sorted(subs.items(),
+                         key=lambda item: priority.get(item[0], 3))
+        for lang, entries in ordered:
+            if not lang or lang in seen or lang == "live_chat":
+                continue
+            name = None
+            if isinstance(entries, list) and entries:
+                first = entries[0]
+                if isinstance(first, dict):
+                    name = first.get("name")
+            seen.add(lang)
+            out.append({"lang": lang, "name": name or lang, "auto": auto})
+            if len(out) >= 60:
+                return out
+    return out
 
 
 def base_opts() -> dict:
@@ -166,12 +241,17 @@ YOUTUBE_CLIENTS = ["android_vr", "ios", "mweb", "web", "tv"]
 
 def extract_with_fallbacks(url: str, download: bool = False,
                            extra: dict | None = None,
-                           per_attempt=None) -> dict:
+                           per_attempt=None,
+                           collect_errors: list | None = None) -> dict:
     """Try the default extractor, then alternate YouTube player clients.
 
     per_attempt(attempt_index) may return extra opts merged for that try
     (used by downloads to give each attempt a clean output template).
     The last real error is re-raised so friendly_error can name it.
+    If collect_errors is given, every failed attempt's exception is
+    appended to it even when a later attempt succeeds (the subtitle
+    endpoint uses this to tell a rate-limited caption apart from a
+    missing one).
     """
     host = (urlparse(url).hostname or "").lower()
     attempts: list[dict] = [{}]
@@ -187,7 +267,9 @@ def extract_with_fallbacks(url: str, download: bool = False,
             return extract(url, download=download, extra=opts)
         except Exception as exc:  # yt-dlp raises many shapes
             errors.append(exc)
-            print(f"[elhossdl] attempt {i} ({attempt or 'default'}) failed: {exc}",
+            if collect_errors is not None:
+                collect_errors.append(exc)
+            print(f"[elhoss-downloader] attempt {i} ({attempt or 'default'}) failed: {exc}",
                   flush=True)
             msg = str(exc).lower()
             # No point retrying other clients for these. DRM is NOT in
@@ -238,7 +320,7 @@ def probe_streams(path: Path) -> dict | None:
             capture_output=True, text=True, timeout=60, check=True)
         data = json.loads(out.stdout)
     except Exception as exc:
-        print(f"[elhossdl] ffprobe failed for {path.name}: {exc}", flush=True)
+        print(f"[elhoss-downloader] ffprobe failed for {path.name}: {exc}", flush=True)
         return None
     streams = data.get("streams") or []
     video = next((s for s in streams if s.get("codec_type") == "video"), {})
@@ -280,11 +362,11 @@ def ensure_compatible_mp4(path: Path) -> Path:
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        print("[elhossdl] ffmpeg missing; returning original file", flush=True)
+        print("[elhoss-downloader] ffmpeg missing; returning original file", flush=True)
         return path
     pixel_seconds = probe["width"] * probe["height"] * max(probe["duration"], 1)
     if not video_ok and pixel_seconds > TRANSCODE_MAX_PIXEL_SECONDS:
-        print(f"[elhossdl] {probe['video_codec']} source too large to "
+        print(f"[elhoss-downloader] {probe['video_codec']} source too large to "
               f"transcode on free host ({pixel_seconds:.0f} px·s); "
               "returning original as last resort", flush=True)
         return path
@@ -303,13 +385,13 @@ def ensure_compatible_mp4(path: Path) -> Path:
     else:
         cmd += ["-c:a", "aac", "-b:a", "160k"]
     cmd += ["-movflags", "+faststart", str(out_path)]
-    print(f"[elhossdl] transcoding {probe['video_codec']}/"
+    print(f"[elhoss-downloader] transcoding {probe['video_codec']}/"
           f"{probe['audio_codec']} -> h264/aac mp4", flush=True)
     try:
         subprocess.run(cmd, capture_output=True, text=True,
                        timeout=TRANSCODE_TIMEOUT_SEC, check=True)
     except Exception as exc:
-        print(f"[elhossdl] transcode failed, returning original: {exc}",
+        print(f"[elhoss-downloader] transcode failed, returning original: {exc}",
               flush=True)
         out_path.unlink(missing_ok=True)
         return path
@@ -318,6 +400,149 @@ def ensure_compatible_mp4(path: Path) -> Path:
         return path
     path.unlink(missing_ok=True)
     return out_path
+
+
+def clip_media(path: Path, start: float, end: float | None, *,
+               audio_only: bool, audio_format: str,
+               audio_bitrate: int) -> Path:
+    """Trim [start, end) with ffmpeg after download.
+
+    Post-download trimming (rather than yt-dlp download_ranges) is the
+    most compatible choice here: ranges depend on the platform's
+    transport (direct HTTP vs HLS/DASH fragments) and on keyframe
+    placement, while a local ffmpeg cut works for every source and
+    lets us re-encode to guaranteed H.264/AAC with an exact duration.
+    Only the requested segment is re-encoded. If the segment is too
+    large to re-encode on the free host, fall back to a stream-copy
+    cut (keyframe-aligned, so duration is approximate) instead of
+    failing outright.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(502, "القص غير متاح على الخادم حالياً. جرّب من دون قص.")
+    ext = audio_format if audio_only else "mp4"
+    out_path = path.with_name(f"clipped.{ext}")
+    if out_path == path:
+        out_path = path.with_name(f"clipped-output.{ext}")
+    cmd = [ffmpeg, "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", str(path)]
+    if end is not None:
+        cmd += ["-t", f"{end - start:.3f}"]
+    if audio_only:
+        cmd += ["-map", "0:a:0", "-vn"]
+        if audio_format == "mp3":
+            cmd += ["-c:a", "libmp3lame", "-b:a", f"{audio_bitrate}k"]
+        elif audio_format == "m4a":
+            cmd += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+        else:  # wav
+            cmd += ["-c:a", "pcm_s16le"]
+    else:
+        probe = probe_streams(path) or {}
+        clip_len = (end - start) if end is not None else max(
+            (probe.get("duration") or 0) - start, 1)
+        pixel_seconds = (probe.get("width") or 0) * (probe.get("height") or 0) * clip_len
+        cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
+        if pixel_seconds > TRANSCODE_MAX_PIXEL_SECONDS:
+            print("[elhoss-downloader] clip too large to re-encode; "
+                  "using stream-copy cut", flush=True)
+            cmd += ["-c", "copy"]
+        else:
+            cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-profile:v", "high", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "160k"]
+        cmd += ["-movflags", "+faststart"]
+    cmd.append(str(out_path))
+    try:
+        subprocess.run(cmd, capture_output=True, text=True,
+                       timeout=TRANSCODE_TIMEOUT_SEC, check=True)
+    except Exception as exc:
+        print(f"[elhoss-downloader] clip failed: {exc}", flush=True)
+        out_path.unlink(missing_ok=True)
+        raise HTTPException(
+            502, "تعذّر قص المقطع المطلوب. جرّب نطاقاً أقصر أو من دون قص.") from exc
+    if not out_path.is_file() or out_path.stat().st_size == 0:
+        out_path.unlink(missing_ok=True)
+        raise HTTPException(
+            422, "نطاق القص خارج مدة الفيديو. عدّل وقت البداية والنهاية.")
+    path.unlink(missing_ok=True)
+    return out_path
+
+
+_IMAGE_TYPES = {"image/jpeg": "jpg", "image/png": "png",
+                "image/webp": "webp", "image/gif": "gif",
+                "image/avif": "avif"}
+
+
+def _check_public_image_url(url: str) -> None:
+    parsed = urlparse(url or "")
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(502, "رابط الصورة المصغرة غير صالح.")
+    if _is_private_host(parsed.hostname):
+        raise HTTPException(422, "رابط الصورة المصغرة يشير إلى شبكة داخلية ولا يمكن معالجته.")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every redirect hop so a public thumbnail URL cannot
+    bounce the server into a private network (SSRF)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_public_image_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _looks_like_image(data: bytes, ext: str) -> bool:
+    if ext == "jpg":
+        return data.startswith(b"\xff\xd8")
+    if ext == "png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == "gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if ext == "webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if ext == "avif":
+        return data[4:8] == b"ftyp"
+    return False
+
+
+def fetch_thumbnail(url: str) -> tuple[bytes, str, str]:
+    """Download a thumbnail server-side: public host only (checked on
+    every redirect), timeout, 10 MB cap, image content type + magic
+    bytes only. Returns (data, content_type, extension)."""
+    _check_public_image_url(url)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    request = urllib.request.Request(url, headers={
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/124.0 Safari/537.36"),
+        "Accept": "image/*",
+    })
+    try:
+        with opener.open(request, timeout=SOCKET_TIMEOUT) as resp:
+            _check_public_image_url(resp.geturl())
+            content_type = (resp.headers.get_content_type() or "").lower()
+            ext = _IMAGE_TYPES.get(content_type)
+            if ext is None:
+                raise HTTPException(502, "رابط الصورة المصغرة لم يُعد صورة صالحة.")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_THUMBNAIL_BYTES:
+                    raise HTTPException(413, "الصورة المصغرة أكبر من الحد المسموح (10 ميجا).")
+                chunks.append(chunk)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"[elhoss-downloader] thumbnail fetch failed: {exc}", flush=True)
+        raise HTTPException(
+            502, "تعذّر جلب الصورة المصغرة من المنصة. حاول مرة أخرى.") from exc
+    data = b"".join(chunks)
+    if not data or not _looks_like_image(data, ext):
+        raise HTTPException(502, "رابط الصورة المصغرة لم يُعد صورة صالحة.")
+    return data, content_type, ext
 
 
 # ---------------------------------------------------------------- models
@@ -330,12 +555,31 @@ class DownloadIn(BaseModel):
     quality: int | None = Field(default=None, ge=144, le=4320)  # max height
     audio_only: bool = False
     rights_accepted: bool = False
+    # Optional extras (validated in the handler for Arabic messages):
+    audio_format: str | None = None       # "mp3" | "m4a" | "wav" (audio_only)
+    audio_bitrate: int | None = None      # 128 | 192 | 320 (MP3)
+    start_sec: float | None = None        # clip start, seconds >= 0
+    end_sec: float | None = None          # clip end, seconds > start_sec
+    filename_template: str | None = Field(default=None, max_length=200)
+
+
+class SubtitleIn(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    lang: str = Field(min_length=1, max_length=32)
+    format: str = "srt"                   # "srt" | "vtt"
+    rights_accepted: bool = False
+
+
+class ThumbnailIn(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    rights_accepted: bool = False
 
 
 # ---------------------------------------------------------------- routes
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "service": "elhossdl", "yt_dlp": yt_dlp.version.__version__}
+    return {"ok": True, "service": "Elhoss Downloader",
+            "yt_dlp": yt_dlp.version.__version__}
 
 
 @app.post("/api/resolve")
@@ -376,6 +620,17 @@ def resolve(body: ResolveIn) -> JSONResponse:
     qualities = [{k: v for k, v in heights[h].items() if not k.startswith("_")}
                  for h in sorted(heights, reverse=True)]
 
+    def _count(value) -> int | None:
+        return int(value) if isinstance(value, (int, float)) else None
+
+    upload_date = str(info.get("upload_date") or "")
+    if not re.fullmatch(r"\d{8}", upload_date):
+        timestamp = info.get("timestamp")
+        upload_date = (datetime.fromtimestamp(timestamp, tz=timezone.utc)
+                       .strftime("%Y%m%d")
+                       if isinstance(timestamp, (int, float)) else None)
+    description = info.get("description")
+
     return JSONResponse({
         "title": info.get("title") or "بدون عنوان",
         "duration": info.get("duration"),
@@ -386,6 +641,12 @@ def resolve(body: ResolveIn) -> JSONResponse:
         "has_audio": has_audio,
         "max_filesize_mb": MAX_FILESIZE_MB,
         "max_duration_min": MAX_DURATION_SEC // 60,
+        "view_count": _count(info.get("view_count")),
+        "like_count": _count(info.get("like_count")),
+        "upload_date": upload_date,
+        "description": description[:2000] if isinstance(description, str) and description else None,
+        "webpage_url": info.get("webpage_url") or url,
+        "subtitles": collect_subtitles(info),
     })
 
 
@@ -395,16 +656,35 @@ def download(body: DownloadIn) -> FileResponse:
         raise HTTPException(403, "يجب تأكيد أن لديك حق تحميل هذا المحتوى أولاً.")
     url = validate_url(body.url)
 
-    tmpdir = tempfile.mkdtemp(prefix="elhossdl-")
+    audio_format = (body.audio_format or "mp3").lower()
+    if audio_format not in {"mp3", "m4a", "wav"}:
+        raise HTTPException(422, "صيغة الصوت غير مدعومة. اختر MP3 أو M4A أو WAV.")
+    audio_bitrate = body.audio_bitrate or 192
+    if audio_bitrate not in {128, 192, 320}:
+        raise HTTPException(422, "جودة الصوت غير مدعومة. اختر 128 أو 192 أو 320.")
+    start_sec, end_sec = body.start_sec, body.end_sec
+    for value in (start_sec, end_sec):
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise HTTPException(422, "أوقات القص يجب أن تكون أرقاماً موجبة بالثواني.")
+    if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+        raise HTTPException(422, "نهاية القص يجب أن تكون بعد بدايته.")
+    clip_requested = start_sec is not None or end_sec is not None
+    clip_start = start_sec or 0.0
+
+    tmpdir = tempfile.mkdtemp(prefix="elhoss-downloader-")
     cleanup = BackgroundTask(shutil.rmtree, tmpdir, ignore_errors=True)
     try:
         if body.audio_only:
             fmt = "bestaudio[ext=m4a]/bestaudio/best"
-            postprocessors = [{
+            extract_audio = {
                 "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "192",
-            }]
+                "preferredcodec": audio_format,
+            }
+            if audio_format == "mp3":
+                extract_audio["preferredquality"] = str(audio_bitrate)
+            elif audio_format == "m4a":
+                extract_audio["preferredquality"] = "192"
+            postprocessors = [extract_audio]
             merge_format = None
         else:
             cap = body.quality or 720
@@ -462,20 +742,218 @@ def download(body: DownloadIn) -> FileResponse:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise HTTPException(502, "اكتمل الطلب لكن لم يصل ملف. جرّب جودة أقل.")
     path = max(files, key=lambda p: p.stat().st_size)
+
+    if clip_requested:
+        duration = info.get("duration")
+        clip_end = end_sec
+        if isinstance(duration, (int, float)) and duration > 0:
+            if clip_start >= duration:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                raise HTTPException(422, "بداية القص بعد نهاية الفيديو. عدّل وقت البداية.")
+            if clip_end is not None:
+                clip_end = min(clip_end, float(duration))
+        try:
+            path = clip_media(path, clip_start, clip_end,
+                              audio_only=body.audio_only,
+                              audio_format=audio_format,
+                              audio_bitrate=audio_bitrate)
+        except HTTPException:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            raise
     if not body.audio_only:
         path = ensure_compatible_mp4(path)
     if path.stat().st_size > MAX_FILESIZE_MB * 1024 * 1024:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise HTTPException(413, f"حجم الملف أكبر من حد الخطة المجانية ({MAX_FILESIZE_MB} ميجا). اختر جودة أقل.")
 
-    filename = safe_filename(info.get("title") or "elhossdl", path.suffix.lstrip(".") or "mp4")
-    media_type = "audio/mpeg" if path.suffix == ".mp3" else "video/mp4"
+    ext = path.suffix.lstrip(".") or ("mp3" if body.audio_only else "mp4")
+    if body.audio_only:
+        quality_label = (f"mp3-{audio_bitrate}" if audio_format == "mp3"
+                         else audio_format)
+    else:
+        probe = probe_streams(path) or {}
+        height = probe.get("height") or info.get("height") or body.quality
+        quality_label = f"{height}p" if height else "video"
+    filename = templated_filename(
+        body.filename_template, title=info.get("title"),
+        quality_label=quality_label,
+        platform=info.get("extractor_key") or info.get("extractor"),
+        ext=ext)
+    media_type = {".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+                  ".wav": "audio/wav"}.get(path.suffix, "video/mp4")
     return FileResponse(path, media_type=media_type, filename=filename, background=cleanup)
+
+
+@app.post("/api/subtitle")
+def subtitle(body: SubtitleIn) -> FileResponse:
+    if not body.rights_accepted:
+        raise HTTPException(403, "يجب تأكيد أن لديك حق تحميل هذا المحتوى أولاً.")
+    url = validate_url(body.url)
+    lang = (body.lang or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", lang):
+        raise HTTPException(422, "رمز لغة الترجمة غير صحيح.")
+    sub_format = (body.format or "srt").lower()
+    if sub_format not in {"srt", "vtt"}:
+        raise HTTPException(422, "صيغة الترجمة غير مدعومة. اختر SRT أو VTT.")
+
+    tmpdir = tempfile.mkdtemp(prefix="elhoss-downloader-")
+    cleanup = BackgroundTask(shutil.rmtree, tmpdir, ignore_errors=True)
+    # Prefer the requested format natively, then the other text format
+    # (ffmpeg converts between them); "best" only as a last resort.
+    other = "vtt" if sub_format == "srt" else "srt"
+    opts = {
+        "skip_download": True,
+        "ignore_no_formats_error": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": [lang],
+        "subtitlesformat": f"{sub_format}/{other}/best",
+        "postprocessors": [{
+            "key": "FFmpegSubtitlesConvertor",
+            "format": sub_format,
+        }],
+    }
+
+    def per_attempt(i: int) -> dict:
+        sub = Path(tmpdir) / f"try{i}"
+        sub.mkdir(parents=True, exist_ok=True)
+        return {"outtmpl": str(sub / "media.%(ext)s")}
+
+    attempt_errors: list[Exception] = []
+    try:
+        info = extract_with_fallbacks(url, download=True, extra=opts,
+                                      per_attempt=per_attempt,
+                                      collect_errors=attempt_errors)
+        check_limits(info)
+    except HTTPException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        status, message = friendly_error(exc)
+        raise HTTPException(status, message) from exc
+
+    def _pick(paths: list[Path]) -> Path | None:
+        if not paths:
+            return None
+        exact = [p for p in paths if p.name == f"media.{lang}.{sub_format}"]
+        pool = exact or paths
+        return max(pool, key=lambda p: p.stat().st_size)
+
+    files = [p for p in Path(tmpdir).rglob("*")
+             if p.is_file() and p.stat().st_size > 0]
+    path = _pick([p for p in files if p.suffix == f".{sub_format}"])
+    if path is None:
+        # Conversion inside yt-dlp did not produce the target format;
+        # try converting another text subtitle ourselves before giving up.
+        alt = _pick([p for p in files
+                     if p.suffix in {".srt", ".vtt", ".ass", ".ttml"}])
+        ffmpeg = shutil.which("ffmpeg")
+        if alt is not None and ffmpeg:
+            converted = alt.with_name(f"converted.{sub_format}")
+            try:
+                subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(alt),
+                                str(converted)],
+                               capture_output=True, text=True,
+                               timeout=120, check=True)
+                if converted.is_file() and converted.stat().st_size > 0:
+                    path = converted
+            except Exception as exc:
+                print(f"[elhoss-downloader] subtitle convert failed: {exc}",
+                      flush=True)
+    if path is None:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        # Distinguish "no such subtitle" from "platform refused to
+        # serve it": YouTube rate-limits (429) auto-translated
+        # captions from datacenter IPs, and some player clients
+        # swallow that error, producing no file for a language that
+        # clearly exists in the info dict.
+        known = set(info.get("subtitles") or {}) | set(
+            info.get("automatic_captions") or {})
+        refused = any("subtitle" in str(e).lower()
+                      or "429" in str(e) for e in attempt_errors)
+        if lang in known or refused:
+            raise HTTPException(
+                502, "الترجمة موجودة لكن المنصة رفضت تسليمها مؤقتاً "
+                     "(تحديد عدد الطلبات). انتظر قليلاً وحاول مرة أخرى.")
+        raise HTTPException(404, "لا توجد ترجمة بهذه اللغة لهذا الفيديو. اختر لغة أخرى من القائمة.")
+
+    base = safe_filename(info.get("title") or DEFAULT_NAME, sub_format)
+    filename = f"{base[:-(len(sub_format) + 1)]}.{lang}.{sub_format}"
+    media_type = "application/x-subrip" if sub_format == "srt" else "text/vtt"
+    return FileResponse(path, media_type=media_type, filename=filename,
+                        background=cleanup)
+
+
+@app.post("/api/thumbnail")
+def thumbnail(body: ThumbnailIn) -> Response:
+    if not body.rights_accepted:
+        raise HTTPException(403, "يجب تأكيد أن لديك حق تحميل هذا المحتوى أولاً.")
+    url = validate_url(body.url)
+    try:
+        info = extract_with_fallbacks(url, download=False)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        status, message = friendly_error(exc)
+        raise HTTPException(status, message) from exc
+    if info.get("entries"):
+        entries = [e for e in info["entries"] if e]
+        if not entries:
+            raise HTTPException(404, "لم نجد فيديو في هذا الرابط.")
+        info = entries[0]
+    check_limits(info)
+
+    candidates = [(i, t) for i, t in enumerate(info.get("thumbnails") or [])
+                  if isinstance(t, dict) and t.get("url")]
+    if candidates:
+        # Highest resolution wins; preference, then list position
+        # (platforms usually order thumbnails smallest -> largest)
+        # break ties when dimensions are missing.
+        _, best = max(candidates, key=lambda pair: (
+            (pair[1].get("width") or 0) * (pair[1].get("height") or 0),
+            pair[1].get("preference") or 0, pair[0]))
+        thumb_url = best["url"]
+    else:
+        thumb_url = info.get("thumbnail")
+    if not thumb_url:
+        raise HTTPException(404, "لا توجد صورة مصغرة لهذا الفيديو.")
+
+    data, content_type, ext = fetch_thumbnail(thumb_url)
+    filename = safe_filename(f"{info.get('title') or DEFAULT_NAME} thumbnail", ext)
+    return Response(content=data, media_type=content_type, headers={
+        "Content-Disposition":
+            f"attachment; filename*=UTF-8''{quote(filename)}",
+    })
 
 
 @app.exception_handler(HTTPException)
 async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 
+
+
+def _materialise_brand_assets() -> None:
+    """Write embedded brand PNG/JPG files into static/assets if absent.
+
+    The repo travels through a text-only snapshot channel, so binary
+    brand assets live base64-encoded in app/assets_data.py.
+    """
+    try:
+        from .assets_data import ASSETS
+    except Exception:
+        return
+    target = STATIC_DIR / "assets"
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for name, encoded in ASSETS.items():
+            dest = target / name
+            if not dest.is_file():
+                dest.write_bytes(base64.b64decode(encoded))
+    except OSError as exc:
+        print(f"[elhoss-downloader] brand asset write failed: {exc}", flush=True)
+
+
+_materialise_brand_assets()
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
