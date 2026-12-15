@@ -234,6 +234,19 @@ label.lbl{display:block;font-size:.9rem;color:var(--muted);margin-bottom:7px;fon
 .pbar i{display:block;height:100%;width:0;border-radius:99px;background:var(--grad);background-size:200% 100%;
   animation:gradmove 2.2s linear infinite;transition:width .25s;box-shadow:0 0 16px color-mix(in srgb,var(--a2) 70%,transparent)}
 .pbar.indet i{width:38%!important;animation:indet 1.2s ease-in-out infinite}
+.progress-zone{border:1px solid transparent;border-radius:16px;padding:12px 14px;transition:opacity .25s}
+.progress-zone.done{border-color:color-mix(in srgb,var(--ok) 55%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.progress-zone.error{border-color:color-mix(in srgb,var(--err) 55%,transparent);background:color-mix(in srgb,var(--err) 10%,transparent)}
+.progress-zone.done .pbar i{background:var(--ok);animation:none;box-shadow:0 0 16px color-mix(in srgb,var(--ok) 65%,transparent)}
+.progress-zone.error .pbar i{background:var(--err);animation:none;box-shadow:none}
+.progress-zone.done .ring .bar{stroke:var(--ok)}
+.progress-zone.error .ring .bar{stroke:var(--err)}
+.progress-zone.done .ring-pct{color:var(--ok);font-size:1.5rem;animation:pop .35s}
+.progress-zone.error .ring-pct{color:var(--err);font-size:1.3rem}
+#progText{margin:8px 0 0;overflow-wrap:anywhere}
+.progress-zone.done #progText{color:#c9ffe9;font-weight:800}
+.progress-zone.error #progText{color:#ffd7dd;font-weight:700}
+.prog-actions{display:flex;gap:8px;flex:none;flex-wrap:wrap}
 @keyframes indet{0%{margin-inline-start:-38%}100%{margin-inline-start:100%}}
 
 /* قائمة الانتظار الجماعية */
@@ -248,6 +261,11 @@ label.lbl{display:block;font-size:.9rem;color:var(--muted);margin-bottom:7px;fon
 .q-status.ok{color:var(--ok)}.q-status.err{color:#ffb3bf}.q-status.run{color:var(--a3)}
 .q-prog{height:8px;border-radius:99px;background:rgba(0,0,0,.4);overflow:hidden;margin-top:8px}
 .q-prog i{display:block;height:100%;width:0;background:var(--grad);transition:width .25s}
+.q-item.done{border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
+.q-item.failed,.q-item.cancelled{border-color:color-mix(in srgb,var(--err) 45%,transparent)}
+.q-prog.done i{background:var(--ok)}
+.q-prog.failed i,.q-prog.cancelled i{background:var(--err)}
+.q-status.ok{font-weight:800}
 .q-actions{display:flex;gap:8px;flex:none}
 .mini-btn{padding:8px 14px;border-radius:11px;border:1.5px solid var(--stroke);background:var(--card);font-size:.87rem;font-weight:700;min-height:40px}
 .mini-btn:hover{background:var(--card2)}
@@ -457,6 +475,10 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
             <p class="hint" id="progText" aria-live="polite"></p>
           </div>
           <button class="btn btn-danger" id="cancelDlBtn"></button>
+          <div class="prog-actions" id="progActions" hidden>
+            <button class="mini-btn" id="progAgainBtn"></button>
+            <button class="mini-btn" id="progLibBtn"></button>
+          </div>
         </div>
       </div>
     </div>
@@ -615,7 +637,7 @@ clipLen:"مدة المقطع: {d}",clipFull:"سيُحمَّل المقطع كا�
 subsTitle:"الترجمات",subLang:"اللغة",subFormat:"الصيغة",subDl:"تحميل الترجمة",autoSub:"تلقائية",
 rightsText:"أؤكد أن لديّ الحق في تحميل هذا المحتوى (محتواي، أو بترخيص، أو للاستخدام الشخصي المسموح به)، وأتحمل مسؤولية استخدامه.",
 downloadNow:"حمّل الآن",cancel:"إلغاء",downloading:"جارٍ التحميل…",preparing:"جارٍ التجهيز على الخادم…",
-dlDone:"تم التحميل بنجاح: {name}",needRights:"فعّل تأكيد الحقوق أولًا لتتمكن من التحميل.",
+dlDone:"تم التحميل بنجاح: {name}",dlDoneShort:"تم التحميل ✓",dlFailed:"فشل التحميل",openLibrary:"فتح المكتبة",needRights:"فعّل تأكيد الحقوق أولًا لتتمكن من التحميل.",
 needUrl:"الصق رابطًا صحيحًا أولًا.",badUrl:"هذا لا يبدو رابطًا صحيحًا. تأكد من الرابط وحاول مجددًا.",
 netErr:"تعذّر الاتصال بالخادم. تحقق من الإنترنت وحاول مجددًا.",serverErr:"حدث خطأ غير متوقع. حاول مجددًا بعد قليل.",
 timeoutErr:"استغرق الطلب وقتًا طويلًا. حاول مجددًا أو اختر جودة أقل.",cancelled:"تم الإلغاء.",
@@ -624,7 +646,7 @@ batchHint:"{n} من ١٠ روابط. سيُفحص كل رابط ويُحمَّل
 batchPaste:"لصق الروابط",batchClear:"مسح",batchStart:"ابدأ التحميل الجماعي",batchRunning:"جارٍ التحميل الجماعي…",
 batchEmpty:"الصق رابطًا واحدًا على الأقل.",batchTooMany:"الحد الأقصى ١٠ روابط — تم أخذ أول ١٠ فقط.",
 stWaiting:"في الانتظار",stChecking:"جارٍ الفحص…",stDownloading:"جارٍ التحميل… {p}%",stPreparing:"جارٍ التجهيز…",
-stDone:"اكتمل ✓",stFailed:"فشل: {e}",stCancelled:"أُلغي",retry:"إعادة المحاولة",
+stDone:"تم التحميل ✓",stFailed:"فشل: {e}",stCancelled:"أُلغي",retry:"إعادة المحاولة",
 libTitle:"المكتبة المحلية",libSub:"كل ما حمّلته محفوظ هنا على جهازك فقط — ابحث، صفِّ، وأعد التحميل بنقرة.",
 libSearchPh:"ابحث في المكتبة…",libClear:"مسح الكل",filterAll:"الكل",filterVideo:"فيديو",filterAudio:"صوت",
 libEmpty:"لا توجد عناصر بعد. حمّل أول فيديو وسيظهر هنا.",libNoMatch:"لا نتائج مطابقة لبحثك.",
@@ -665,7 +687,7 @@ clipLen:"Clip length: {d}",clipFull:"The full media will be downloaded ({d})",cl
 subsTitle:"Subtitles",subLang:"Language",subFormat:"Format",subDl:"Download subtitle",autoSub:"auto",
 rightsText:"I confirm I have the right to download this content (my own content, licensed, or permitted personal use), and I am responsible for how I use it.",
 downloadNow:"Download now",cancel:"Cancel",downloading:"Downloading…",preparing:"Preparing on the server…",
-dlDone:"Downloaded successfully: {name}",needRights:"Please confirm the rights checkbox before downloading.",
+dlDone:"Downloaded successfully: {name}",dlDoneShort:"Downloaded ✓",dlFailed:"Download failed",openLibrary:"Open library",needRights:"Please confirm the rights checkbox before downloading.",
 needUrl:"Paste a valid link first.",badUrl:"That doesn't look like a valid link. Check it and try again.",
 netErr:"Couldn't reach the server. Check your connection and try again.",serverErr:"Something went wrong. Please try again shortly.",
 timeoutErr:"The request took too long. Try again or pick a lower quality.",cancelled:"Cancelled.",
@@ -674,7 +696,7 @@ batchHint:"{n} of 10 links. Each will be checked and downloaded automatically, o
 batchPaste:"Paste links",batchClear:"Clear",batchStart:"Start batch download",batchRunning:"Batch running…",
 batchEmpty:"Paste at least one link.",batchTooMany:"Maximum is 10 links — only the first 10 were taken.",
 stWaiting:"Waiting",stChecking:"Checking…",stDownloading:"Downloading… {p}%",stPreparing:"Preparing…",
-stDone:"Done ✓",stFailed:"Failed: {e}",stCancelled:"Cancelled",retry:"Retry",
+stDone:"Downloaded ✓",stFailed:"Failed: {e}",stCancelled:"Cancelled",retry:"Retry",
 libTitle:"Local library",libSub:"Everything you downloaded lives here, on this device only — search, filter, and re-download in one click.",
 libSearchPh:"Search your library…",libClear:"Clear all",filterAll:"All",filterVideo:"Video",filterAudio:"Audio",
 libEmpty:"Nothing here yet. Download your first video and it will appear here.",libNoMatch:"No results match your search.",
@@ -1001,7 +1023,7 @@ function renderResult(){
 }
 async function resolveCurrent(){
   const url=$("urlInput").value.trim();
-  hideMsg($("singleMsg"));
+  hideMsg($("singleMsg"));resetProgress();
   if(!url){showMsg($("singleMsg"),"err",t("needUrl"));$("urlInput").focus();return false}
   if(!isUrl(url)){showMsg($("singleMsg"),"err",t("badUrl"));return false}
   const btn=$("checkBtn");btn.disabled=true;
@@ -1037,8 +1059,35 @@ function updateClipLen(){
 $("trimStart").addEventListener("input",updateClipLen);
 $("trimEnd").addEventListener("input",updateClipLen);
 
+let progState=null; // {kind:"done"|"error",name,size,msg} يبقى ظاهرًا حتى فحص/تحميل جديد
+function resetProgress(){
+  progState=null;
+  const zone=$("progZone");zone.classList.remove("show","done","error");
+  $("pbar").classList.remove("indet");$("pbarFill").style.width="0";
+  $("progActions").hidden=true;$("cancelDlBtn").hidden=false;
+}
+function finishProgress(name,size,again=true){
+  progState={kind:"done",name,size,again};
+  const zone=$("progZone");zone.classList.add("show","done");zone.classList.remove("error");
+  const C=2*Math.PI*28,bar=$("ringBar");
+  bar.style.strokeDasharray=C;bar.style.strokeDashoffset=0;
+  $("pbar").classList.remove("indet");$("pbarFill").style.width="100%";
+  $("ringPct").textContent="✓";
+  $("progText").textContent=t("dlDoneShort")+" — "+name+(size?" · "+fmtSize(size):"");
+  $("cancelDlBtn").hidden=true;$("progActions").hidden=false;$("progAgainBtn").hidden=!again;
+}
+function failProgress(msg){
+  progState={kind:"error",msg};
+  const zone=$("progZone");zone.classList.add("show","error");zone.classList.remove("done");
+  $("pbar").classList.remove("indet");
+  if(!$("pbarFill").style.width||$("pbarFill").style.width==="0px")$("pbarFill").style.width="100%";
+  $("ringPct").textContent="!";
+  $("progText").textContent=t("dlFailed")+" — "+msg;
+  $("cancelDlBtn").hidden=true;$("progActions").hidden=false;$("progAgainBtn").hidden=false;
+}
 function setProgress(pct,got,total){
-  const zone=$("progZone");zone.classList.add("show");
+  const zone=$("progZone");zone.classList.add("show");zone.classList.remove("done","error");
+  $("progActions").hidden=true;$("cancelDlBtn").hidden=false;
   const C=2*Math.PI*28,bar=$("ringBar");
   bar.style.strokeDasharray=C;
   if(pct===null){$("pbar").classList.add("indet");
@@ -1079,20 +1128,21 @@ async function doSingleDownload(){
       {signal:singleAbort.signal,onProgress:setProgress,
        fallbackName:"elhoss-downloader."+(selectedFmt.kind==="audio"?selectedFmt.format:"mp4")});
     saveBlob(blob,name);
-    setProgress(100,size,size);
-    showMsg($("singleMsg"),"ok",t("dlDone",{name}));
+    finishProgress(name,size);
     const{rights_accepted,...params}=body;
     recordDownload({url:currentUrl,info:current,kind:selectedFmt.kind,
       qualityLabel:fmtLabel(selectedFmt),filename:name,size,params});
-    setTimeout(()=>$("progZone").classList.remove("show"),2600);
   }catch(err){
-    $("progZone").classList.remove("show");
+    failProgress(err.message);
     showMsg($("singleMsg"),err.message===t("cancelled")?"info":"err",err.message);
   }finally{btn.disabled=false;singleAbort=null;
     btn.innerHTML=btnHTML(IC.download,t("downloadNow"))}
 }
 $("downloadBtn").addEventListener("click",doSingleDownload);
 $("cancelDlBtn").addEventListener("click",()=>{if(singleAbort)singleAbort.abort()});
+$("progAgainBtn").addEventListener("click",doSingleDownload);
+$("progLibBtn").addEventListener("click",()=>{
+  $("libCard").scrollIntoView({behavior:REDUCED?"auto":"smooth",block:"start"})});
 
 /* ترجمة وصورة مصغرة */
 $("subDlBtn").addEventListener("click",async()=>{
@@ -1103,7 +1153,7 @@ $("subDlBtn").addEventListener("click",async()=>{
     const params={url:currentUrl,lang,format};
     const{blob,name,size}=await apiFile("/api/subtitle",{...params,rights_accepted:true},
       {fallbackName:"subtitles."+format});
-    saveBlob(blob,name);toast(t("dlDone",{name}));
+    saveBlob(blob,name);finishProgress(name,size,false);
     recordDownload({url:currentUrl,info:current,kind:"subtitle",
       qualityLabel:lang.toUpperCase()+" · "+format.toUpperCase(),filename:name,size,params});
   }catch(e){showMsg($("singleMsg"),"err",e.message)}
@@ -1116,7 +1166,7 @@ $("thumbDlBtn").addEventListener("click",async()=>{
     const params={url:currentUrl};
     const{blob,name,size}=await apiFile("/api/thumbnail",{...params,rights_accepted:true},
       {fallbackName:"thumbnail.jpg"});
-    saveBlob(blob,name);toast(t("dlDone",{name}));
+    saveBlob(blob,name);finishProgress(name,size,false);
     recordDownload({url:currentUrl,info:current,kind:"image",
       qualityLabel:"",filename:name,size,params});
   }catch(e){showMsg($("singleMsg"),"err",e.message)}
@@ -1154,7 +1204,7 @@ $("batchClearBtn").addEventListener("click",()=>{
 let queue=[];
 function renderQueue(){
   $("queue").innerHTML=queue.map((it,i)=>`
-  <div class="q-item" data-i="${i}">
+  <div class="q-item ${it.state}" data-i="${i}">
     ${it.info&&it.info.thumbnail
       ?`<img src="${esc(it.info.thumbnail)}" alt="" referrerpolicy="no-referrer">`
       :`<img src="/assets/logo.svg" alt="">`}
@@ -1163,14 +1213,16 @@ function renderQueue(){
       <div class="q-url">${esc(it.url)}</div>
       <div class="q-status ${it.state==="done"?"ok":it.state==="failed"?"err":
         (it.state==="checking"||it.state==="downloading")?"run":""}">${esc(it.statusText)}</div>
-      ${(it.state==="downloading"||it.state==="done")
-        ?`<div class="q-prog"><i style="width:${it.pct||0}%"></i></div>`:""}
+      ${(it.state==="downloading"||it.state==="done"||it.state==="failed"||it.state==="cancelled")
+        ?`<div class="q-prog ${it.state}"><i style="width:${it.state==="done"?100:(it.pct||0)}%"></i></div>`:""}
     </div>
     <div class="q-actions">
       ${(it.state==="waiting"||it.state==="checking"||it.state==="downloading")
         ?`<button class="mini-btn" data-qact="cancel">${esc(t("cancel"))}</button>`:""}
       ${(it.state==="failed"||it.state==="cancelled")
         ?`<button class="mini-btn" data-qact="retry">${esc(t("retry"))}</button>`:""}
+      ${it.state==="done"
+        ?`<button class="mini-btn" data-qact="retry">${esc(t("redownload"))}</button>`:""}
     </div>
   </div>`).join("");
 }
@@ -1193,7 +1245,8 @@ async function runQueueItem(it){
         if(el){const bar=el.querySelector(".q-prog i"),st=el.querySelector(".q-status");
           if(bar)bar.style.width=(it.pct||0)+"%";if(st)st.textContent=it.statusText}}});
     saveBlob(blob,name);
-    it.state="done";it.pct=100;it.statusText=t("stDone")+" — "+name;
+    it.state="done";it.pct=100;it.fileName=name;it.fileSize=size;
+    it.statusText=t("stDone")+" — "+name+(size?" · "+fmtSize(size):"");
     const{rights_accepted,...params}=body;
     recordDownload({url:it.url,info:it.info,kind:fmt.kind,
       qualityLabel:fmtLabel(fmt),filename:name,size,params});
@@ -1431,6 +1484,10 @@ function applyI18n(){
   $("subDlBtn").innerHTML=btnHTML(IC.sub,t("subDl"));
   $("downloadBtn").innerHTML=btnHTML(IC.download,t("downloadNow"));
   $("cancelDlBtn").innerHTML=btnHTML(IC.x,t("cancel"));
+  $("progAgainBtn").textContent=t("redownload");
+  $("progLibBtn").textContent=t("openLibrary");
+  if(progState&&progState.kind==="done")finishProgress(progState.name,progState.size,progState.again);
+  else if(progState&&progState.kind==="error")failProgress(progState.msg);
   $("batchPasteBtn").innerHTML=btnHTML(IC.paste,t("batchPaste"));
   $("batchClearBtn").innerHTML=btnHTML(IC.trash,t("batchClear"));
   $("batchStartBtn").innerHTML=btnHTML(IC.download,t("batchStart"));
@@ -1445,7 +1502,8 @@ function applyI18n(){
   if(queue.length){queue.forEach(it=>{
     if(it.state==="waiting")it.statusText=t("stWaiting");
     if(it.state==="cancelled")it.statusText=t("stCancelled");
-    if(it.state==="done")it.statusText=t("stDone")});
+    if(it.state==="done")it.statusText=t("stDone")+(it.fileName?" — "+it.fileName:"")+
+      (it.fileSize?" · "+fmtSize(it.fileSize):"")});
     renderQueue()}
 }
 function toggleLang(){settings.lang=settings.lang==="ar"?"en":"ar";
