@@ -42,11 +42,23 @@ document.documentElement.classList.add("lite")}catch(e){}
 html[data-theme="violet"]{--bg:#120722;--bg2:#1d0b38;--a1:#a855f7;--a2:#7c3aed;--a3:#ec4899;--a4:#f472b6;--muted:#d8c8f5;--faint:#b49ede}
 html[data-theme="emerald"]{--bg:#04150f;--bg2:#07231a;--a1:#10b981;--a2:#14b8a6;--a3:#84cc16;--a4:#22d3ee;--muted:#bfe8d8;--faint:#8fc9b4}
 html[data-theme="sunset"]{--bg:#1a0a12;--bg2:#2a0f1c;--a1:#f97316;--a2:#ef4444;--a3:#ec4899;--a4:#facc15;--muted:#f3cfc0;--faint:#d8a68f}
+html[data-theme="ocean"]{--bg:#02101f;--bg2:#06203a;--a1:#0ea5e9;--a2:#2563eb;--a3:#22d3ee;--a4:#2dd4bf;--muted:#bcd9f5;--faint:#8fb3d9}
+html[data-theme="rose"]{--bg:#1c0714;--bg2:#2e0a20;--a1:#ec4899;--a2:#f43f5e;--a3:#f472b6;--a4:#a855f7;--muted:#f5c8dd;--faint:#d99bb8}
+html[data-theme="gold"]{--bg:#171003;--bg2:#261a05;--a1:#f59e0b;--a2:#d97706;--a3:#facc15;--a4:#f97316;--muted:#f0dcb4;--faint:#cbb27f}
+html[data-theme="fire"]{--bg:#1a0505;--bg2:#2b0a06;--a1:#ef4444;--a2:#dc2626;--a3:#f97316;--a4:#facc15;--muted:#f3c9bb;--faint:#d89a85}
+html[data-theme="lavender"]{--bg:#14102b;--bg2:#201a45;--a1:#a78bfa;--a2:#818cf8;--a3:#c4b5fd;--a4:#f0abfc;--muted:#ddd6fe;--faint:#b3a6e0}
+html[data-theme="forest"]{--bg:#06150a;--bg2:#0b2413;--a1:#22c55e;--a2:#15803d;--a3:#84cc16;--a4:#eab308;--muted:#c4e8cd;--faint:#93c4a2}
 /* اللوجو يتلوّن بتدرّج السمة المختارة (الأيقونات تبقى بالألوان الأصلية) */
 .logo-img{transition:filter .6s ease}
 html[data-theme="violet"] .logo-img{filter:hue-rotate(55deg) saturate(1.05)}
 html[data-theme="emerald"] .logo-img{filter:hue-rotate(-105deg)}
 html[data-theme="sunset"] .logo-img{filter:hue-rotate(130deg) saturate(1.1)}
+html[data-theme="ocean"] .logo-img{filter:hue-rotate(-35deg) saturate(1.1)}
+html[data-theme="rose"] .logo-img{filter:hue-rotate(75deg) saturate(1.1)}
+html[data-theme="gold"] .logo-img{filter:hue-rotate(160deg) saturate(1.2)}
+html[data-theme="fire"] .logo-img{filter:hue-rotate(170deg) saturate(1.25)}
+html[data-theme="lavender"] .logo-img{filter:hue-rotate(25deg) saturate(.9) brightness(1.12)}
+html[data-theme="forest"] .logo-img{filter:hue-rotate(-135deg) saturate(1.05)}
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth}
 body{background:var(--bg);color:var(--text);font-family:"Segoe UI",Tahoma,"Noto Kufi Arabic",system-ui,-apple-system,sans-serif;
@@ -291,7 +303,7 @@ label.lbl{display:block;font-size:.9rem;color:var(--muted);margin-bottom:7px;fon
 .empty img{width:74px;height:74px;border-radius:20px;opacity:.75;margin-bottom:10px}
 
 /* الإعدادات */
-.theme-dots{display:flex;gap:11px;flex-wrap:wrap}
+.theme-dots{display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:32px 10px;justify-items:center}
 .theme-dot{width:52px;height:52px;border-radius:16px;border:2.5px solid var(--stroke);position:relative;transition:transform .18s}
 .theme-dot:hover{transform:scale(1.1) rotate(-3deg)}
 .theme-dot[aria-pressed="true"]{border-color:#fff;box-shadow:0 0 0 3px color-mix(in srgb,var(--a2) 65%,transparent)}
@@ -301,6 +313,12 @@ label.lbl{display:block;font-size:.9rem;color:var(--muted);margin-bottom:7px;fon
 .td-violet{background:linear-gradient(135deg,#a855f7,#ec4899)}
 .td-emerald{background:linear-gradient(135deg,#10b981,#84cc16)}
 .td-sunset{background:linear-gradient(135deg,#f97316,#ec4899,#facc15)}
+.td-ocean{background:linear-gradient(135deg,#0ea5e9,#2563eb,#22d3ee)}
+.td-rose{background:linear-gradient(135deg,#ec4899,#f43f5e,#f472b6)}
+.td-gold{background:linear-gradient(135deg,#f59e0b,#facc15,#d97706)}
+.td-fire{background:linear-gradient(135deg,#ef4444,#f97316,#facc15)}
+.td-lavender{background:linear-gradient(135deg,#a78bfa,#c4b5fd,#f0abfc)}
+.td-forest{background:linear-gradient(135deg,#22c55e,#15803d,#84cc16)}
 .tpl-preview{color:var(--a3);font-size:.9rem;margin-top:8px;overflow-wrap:anywhere;direction:ltr;text-align:start}
 
 /* النوافذ */
@@ -560,6 +578,12 @@ html.tab-hidden .aurora,html.tab-hidden .marquee-track,html.tab-hidden .hero-log
       <button class="theme-dot td-violet" data-theme-val="violet"><span data-i18n="themeViolet"></span></button>
       <button class="theme-dot td-emerald" data-theme-val="emerald"><span data-i18n="themeEmerald"></span></button>
       <button class="theme-dot td-sunset" data-theme-val="sunset"><span data-i18n="themeSunset"></span></button>
+      <button class="theme-dot td-ocean" data-theme-val="ocean"><span data-i18n="themeOcean"></span></button>
+      <button class="theme-dot td-rose" data-theme-val="rose"><span data-i18n="themeRose"></span></button>
+      <button class="theme-dot td-gold" data-theme-val="gold"><span data-i18n="themeGold"></span></button>
+      <button class="theme-dot td-fire" data-theme-val="fire"><span data-i18n="themeFire"></span></button>
+      <button class="theme-dot td-lavender" data-theme-val="lavender"><span data-i18n="themeLavender"></span></button>
+      <button class="theme-dot td-forest" data-theme-val="forest"><span data-i18n="themeForest"></span></button>
     </div>
   </section>
 
@@ -661,7 +685,7 @@ reopen:"فتح",redownload:"إعادة تحميل",del:"حذف",confirmClear:"م
 setTitle:"الإعدادات",setSub:"تُحفظ تلقائيًا على هذا الجهاز وتُطبَّق فورًا.",
 defQuality:"الجودة الافتراضية",qBest:"الأفضل المتاحة",tplLabel:"قالب اسم الملف",
 tplHint:"المتغيرات المتاحة: {title} العنوان، {quality} الجودة، {platform} المنصة، {date} التاريخ. اتركه فارغًا للاسم الافتراضي.",
-themeTitle:"سمة الألوان",themeSpace:"فضائي",themeViolet:"بنفسجي",themeEmerald:"زمردي",themeSunset:"غروب",
+themeTitle:"سمة الألوان",themeSpace:"فضائي",themeViolet:"بنفسجي",themeEmerald:"زمردي",themeSunset:"غروب",themeOcean:"محيطي",themeRose:"وردي",themeGold:"ذهبي",themeFire:"ناري",themeLavender:"لافندر",themeForest:"غابات",
 footerNote:"حمّل فقط ما لديك الحق في تحميله. مكتبتك وإعداداتك تبقى على جهازك.",
 install:"تثبيت التطبيق",shareApp:"مشاركة",qrApp:"QR",langName:"English",help:"مساعدة",
 paletteTitle:"لوحة الأوامر",palettePh:"ابحث عن أمر…",close:"إغلاق",helpTitle:"اختصارات لوحة المفاتيح",
@@ -711,7 +735,7 @@ reopen:"Open",redownload:"Re-download",del:"Delete",confirmClear:"Delete all lib
 setTitle:"Settings",setSub:"Saved automatically on this device and applied instantly.",
 defQuality:"Default quality",qBest:"Best available",tplLabel:"Filename template",
 tplHint:"Available variables: {title}, {quality}, {platform}, {date}. Leave empty for the default name.",
-themeTitle:"Color theme",themeSpace:"Space",themeViolet:"Violet",themeEmerald:"Emerald",themeSunset:"Sunset",
+themeTitle:"Color theme",themeSpace:"Space",themeViolet:"Violet",themeEmerald:"Emerald",themeSunset:"Sunset",themeOcean:"Ocean",themeRose:"Rose",themeGold:"Gold",themeFire:"Fire",themeLavender:"Lavender",themeForest:"Forest",
 footerNote:"Only download what you have the right to download. Your library and settings stay on your device.",
 install:"Install app",shareApp:"Share",qrApp:"QR",langName:"العربية",help:"Help",
 paletteTitle:"Command palette",palettePh:"Search for a command…",close:"Close",helpTitle:"Keyboard shortcuts",
@@ -1402,7 +1426,7 @@ document.querySelectorAll("[data-close]").forEach(b=>
   b.addEventListener("click",()=>closeOverlay(b.dataset.close)));
 $("helpBtn").addEventListener("click",()=>openOverlay("helpOverlay"));
 
-const THEMES=["space","violet","emerald","sunset"];
+const THEMES=["space","violet","emerald","sunset","ocean","rose","gold","fire","lavender","forest"];
 function commands(){return[
   {label:t("cmdCheck"),hint:"Ctrl+Enter",run:()=>{setMode("single");resolveCurrent()}},
   {label:t("cmdPaste"),hint:"Ctrl+V",run:()=>{setMode("single");pasteInto($("urlInput"),false)}},
@@ -1517,7 +1541,7 @@ function setTheme(name){settings.theme=name;
   document.querySelectorAll("#themeDots .theme-dot").forEach(d=>
     d.setAttribute("aria-pressed",String(d.dataset.themeVal===name)));
   const meta=document.querySelector('meta[name="theme-color"]');
-  if(meta)meta.content={space:"#070b1e",violet:"#120722",emerald:"#04150f",sunset:"#1a0a12"}[name];
+  if(meta)meta.content={space:"#070b1e",violet:"#120722",emerald:"#04150f",sunset:"#1a0a12",ocean:"#02101f",rose:"#1c0714",gold:"#171003",fire:"#1a0505",lavender:"#14102b",forest:"#06150a"}[name];
 }
 $("themeDots").addEventListener("click",e=>{
   const d=e.target.closest("[data-theme-val]");if(d)setTheme(d.dataset.themeVal)});
