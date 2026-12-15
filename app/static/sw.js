@@ -1,7 +1,7 @@
 /* Elhoss Downloader — service worker
    يخزّن الواجهة والأصول فقط، ولا يلمس /api/ أبدًا. */
 "use strict";
-const CACHE = "elhoss-downloader-v1";
+const CACHE = "elhoss-downloader-v2";
 const ASSETS = [
   "/",
   "/manifest.webmanifest",

@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -48,7 +49,39 @@ TRANSCODE_TIMEOUT_SEC = int(os.getenv("TRANSCODE_TIMEOUT_SEC", "600"))
 MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024
 DEFAULT_NAME = "Elhoss Downloader"
 
-app = FastAPI(title="Elhoss Downloader", version="2.0.0")
+app = FastAPI(title="Elhoss Downloader", version="2.1.0")
+
+
+class TextGZipMiddleware(GZipMiddleware):
+    """GZip للنصوص فقط — أبدًا لملفات التحميل (فيديو/صوت) حتى لا نهدر CPU."""
+
+    _TEXT_PATHS = {"/", "/index.html", "/sw.js", "/qr.js",
+                   "/manifest.webmanifest", "/assets/logo.svg"}
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path") in self._TEXT_PATHS:
+            await super().__call__(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(TextGZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/assets/"):
+        # أيقونات ولوجو: ثابتة، كاش سنة (ETag من StaticFiles موجود أصلًا)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path in ("/qr.js", "/manifest.webmanifest"):
+        response.headers["Cache-Control"] = (
+            "public, max-age=3600, stale-while-revalidate=86400")
+    elif path in ("/", "/index.html", "/sw.js"):
+        # الصفحة والـservice worker: إعادة تحقق دائمًا حتى تصل التحديثات فورًا
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 # ---------------------------------------------------------------- helpers
