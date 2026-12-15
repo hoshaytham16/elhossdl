@@ -75,12 +75,28 @@ def friendly_error(exc: Exception) -> tuple[int, str]:
                      "جرّب لاحقاً أو جرّب رابطاً آخر — هذا يحدث كثيراً مع YouTube على الخوادم المجانية.")
     if "private" in msg or "login required" in msg or "sign in" in msg or "cookies" in msg:
         return 403, "هذا المحتوى خاص أو يتطلب تسجيل دخول، ولا نعالج المحتوى الخاص."
-    if "age" in msg and ("restrict" in msg or "confirm" in msg):
+    if ("age-restricted" in msg or "age restricted" in msg
+            or "confirm your age" in msg or "inappropriate for some users" in msg):
         return 403, "هذا المحتوى مقيّد بالعمر ويتطلب تسجيل دخول، فلا يمكن تحميله هنا."
     if "unsupported url" in msg or "no suitable extractor" in msg:
         return 422, "هذه المنصة أو هذا الرابط غير مدعوم حالياً."
-    if "video unavailable" in msg or "not available" in msg or "removed" in msg or "404" in msg:
-        return 404, "الفيديو غير متاح: ربما حُذف أو أن الرابط خطأ."
+    if ("not available in your country" in msg or "not available in your region" in msg
+            or "geo" in msg and "restrict" in msg or "region" in msg and "block" in msg):
+        return 403, ("هذا الفيديو مقيّد بمنطقة جغرافية ولا يظهر من بلد الخادم. "
+                     "جرّب فيديو آخر؛ تغيير الجودة لن يحل هذا النوع من الحظر.")
+    if ("video is unavailable" in msg or "video unavailable" in msg
+            or "this video is unavailable" in msg or "not available" in msg
+            or "removed" in msg or "404" in msg):
+        return 404, ("المنصة تقول إن هذا الفيديو غير متاح من عنوان الخادم، رغم أنه قد يعمل عندك: "
+                     "غالباً قيود منطقة أو حقوق نشر على بلد الخادم. جرّبنا عملاء مشغّل بديلين ولم يظهر، "
+                     "فتغيير الجودة لن يفيد هنا — جرّب فيديو أو رابطاً آخر.")
+    if "requested format is not available" in msg or "no video formats" in msg or "format is not available" in msg:
+        return 422, "الصيغة المطلوبة غير متاحة لهذا الفيديو. اختر جودة أقل أو الصوت فقط وحاول مرة أخرى."
+    if "http error 403" in msg or "403: forbidden" in msg:
+        return 502, ("المنصة رفضت طلب الخادم (403). قد يكون حظراً مؤقتاً لعنوان الخادم؛ "
+                     "انتظر قليلاً وحاول مرة أخرى أو جرّب رابطاً آخر.")
+    if "unable to download" in msg or "urlopen error" in msg or "connection" in msg or "ssl" in msg:
+        return 502, "تعذّر الاتصال بالمنصة من الخادم. انتظر قليلاً ثم حاول مرة أخرى."
     if "max-filesize" in msg or "larger than" in msg or "file is larger" in msg:
         return 413, f"حجم الملف أكبر من حد الخطة المجانية ({MAX_FILESIZE_MB} ميجا). اختر جودة أقل."
     if "timed out" in msg or "timeout" in msg:
@@ -111,6 +127,48 @@ def extract(url: str, download: bool = False, extra: dict | None = None) -> dict
     opts = {**base_opts(), **(extra or {})}
     with yt_dlp.YoutubeDL(opts) as ydl:
         return ydl.extract_info(url, download=download)
+
+
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
+                 "music.youtube.com", "youtu.be", "www.youtube-nocookie.com"}
+# Player clients to retry with when YouTube hides a video or its formats
+# from the default client (SABR/region/bot walls differ per client).
+YOUTUBE_CLIENTS = ["tv", "android_vr", "ios", "mweb", "web"]
+
+
+def extract_with_fallbacks(url: str, download: bool = False,
+                           extra: dict | None = None,
+                           per_attempt=None) -> dict:
+    """Try the default extractor, then alternate YouTube player clients.
+
+    per_attempt(attempt_index) may return extra opts merged for that try
+    (used by downloads to give each attempt a clean output template).
+    The last real error is re-raised so friendly_error can name it.
+    """
+    host = (urlparse(url).hostname or "").lower()
+    attempts: list[dict] = [{}]
+    if host in YOUTUBE_HOSTS:
+        attempts += [{"extractor_args": {"youtube": {"player_client": [c]}}}
+                     for c in YOUTUBE_CLIENTS]
+    last_exc: Exception | None = None
+    for i, attempt in enumerate(attempts):
+        opts = {**attempt, **(extra or {})}
+        if per_attempt is not None:
+            opts.update(per_attempt(i))
+        try:
+            return extract(url, download=download, extra=opts)
+        except Exception as exc:  # yt-dlp raises many shapes
+            last_exc = exc
+            print(f"[elhossdl] attempt {i} ({attempt or 'default'}) failed: {exc}",
+                  flush=True)
+            msg = str(exc).lower()
+            # No point retrying other clients for these.
+            if any(k in msg for k in ("drm", "private video", "login required",
+                                      "unsupported url", "max-filesize",
+                                      "file is larger")):
+                break
+    assert last_exc is not None
+    raise last_exc
 
 
 def check_limits(info: dict) -> None:
@@ -146,7 +204,7 @@ def health() -> dict:
 def resolve(body: ResolveIn) -> JSONResponse:
     url = validate_url(body.url)
     try:
-        info = extract(url, download=False)
+        info = extract_with_fallbacks(url, download=False)
     except HTTPException:
         raise
     except Exception as exc:  # yt-dlp raises many shapes
@@ -195,7 +253,7 @@ def download(body: DownloadIn) -> FileResponse:
     cleanup = BackgroundTask(shutil.rmtree, tmpdir, ignore_errors=True)
     try:
         if body.audio_only:
-            fmt = "bestaudio/best"
+            fmt = "bestaudio[ext=m4a]/bestaudio/best"
             postprocessors = [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": "mp3",
@@ -204,21 +262,31 @@ def download(body: DownloadIn) -> FileResponse:
             merge_format = None
         else:
             cap = body.quality or 720
+            # Graduated chain: preferred mp4+m4a, then any container at the
+            # cap (webm/vp9 merges fine via ffmpeg), then progressive, then
+            # absolute best — so one missing format never sinks the request.
             fmt = (f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]"
-                   f"/best[height<={cap}][ext=mp4]/best[height<={cap}]/best")
+                   f"/bestvideo[height<={cap}]+bestaudio"
+                   f"/best[height<={cap}][ext=mp4]/best[height<={cap}]"
+                   f"/bestvideo+bestaudio/best")
             postprocessors = []
             merge_format = "mp4"
 
         opts = {
             "format": fmt,
-            "outtmpl": str(Path(tmpdir) / "media.%(ext)s"),
             "max_filesize": MAX_FILESIZE_MB * 1024 * 1024,
             "postprocessors": postprocessors,
         }
         if merge_format:
             opts["merge_output_format"] = merge_format
 
-        info = extract(url, download=True, extra=opts)
+        def per_attempt(i: int) -> dict:
+            sub = Path(tmpdir) / f"try{i}"
+            sub.mkdir(parents=True, exist_ok=True)
+            return {"outtmpl": str(sub / "media.%(ext)s")}
+
+        info = extract_with_fallbacks(url, download=True, extra=opts,
+                                      per_attempt=per_attempt)
         check_limits(info)
     except HTTPException:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -228,7 +296,9 @@ def download(body: DownloadIn) -> FileResponse:
         status, message = friendly_error(exc)
         raise HTTPException(status, message) from exc
 
-    files = [p for p in Path(tmpdir).iterdir() if p.is_file() and p.stat().st_size > 0]
+    files = [p for p in Path(tmpdir).rglob("*")
+             if p.is_file() and p.stat().st_size > 0
+             and p.suffix not in {".part", ".ytdl"}]
     if not files:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise HTTPException(502, "اكتمل الطلب لكن لم يصل ملف. جرّب جودة أقل.")
