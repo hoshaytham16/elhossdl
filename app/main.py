@@ -454,6 +454,414 @@ def check_limits(info: dict) -> None:
             f"مدة الفيديو أطول من حد الخطة المجانية ({MAX_DURATION_SEC // 60} دقيقة).",
         )
 
+# ------------------------------------------------- YouTube bot-wall fallback
+# When YouTube bot-walls this server's IP ("Sign in to confirm you're
+# not a bot") every yt-dlp client fails the same way, PO token or not:
+# the block is on the egress IP and comes and goes for hours. The
+# fallback layer asks public Invidious/Piped instances (different IPs)
+# for stream URLs, then downloads/merges locally exactly like the
+# yt-dlp path. Instances flap, so discovery is dynamic (Invidious'
+# official instance list) with a known-good seed, and every candidate
+# is tried in order. An operator-run Cobalt instance can be plugged
+# in via COBALT_API_URL (+ COBALT_API_KEY); the public cobalt.tools
+# API requires auth and forbids third-party use, so it is not used.
+FORCE_YOUTUBE_FALLBACK = os.getenv("FORCE_YOUTUBE_FALLBACK", "") == "1"
+COBALT_API_URL = os.getenv("COBALT_API_URL", "").rstrip("/")
+COBALT_API_KEY = os.getenv("COBALT_API_KEY", "")
+_INVIDIOUS_SEED = ["https://yt.chocolatemoo53.com"]
+_PIPED_SEED = ["https://api.piped.private.coffee",
+               "https://pipedapi.ducks.party",
+               "https://pipedapi.kavin.rocks",
+               "https://pipedapi.leptons.xyz"]
+_instance_cache: dict = {"at": 0.0, "urls": []}
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+
+
+def is_bot_block(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return ("sign in to confirm" in msg or "not a bot" in msg
+            or "captcha" in msg)
+
+
+def youtube_video_id(url: str) -> str | None:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host not in YOUTUBE_HOSTS:
+        return None
+    if host == "youtu.be":
+        vid = parsed.path.lstrip("/").split("/")[0]
+    else:
+        from urllib.parse import parse_qs
+        vid = (parse_qs(parsed.query).get("v") or [""])[0]
+        if not vid:
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2 and parts[0] in ("shorts", "live", "embed", "v"):
+                vid = parts[1]
+    return vid if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid or "") else None
+
+
+def _http_json(url: str, timeout: int = 20, data: bytes | None = None,
+               headers: dict | None = None) -> dict:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname \
+            or _is_private_host(parsed.hostname):
+        raise ValueError(f"refusing non-public URL {url}")
+    req = urllib.request.Request(url, data=data, headers={
+        "User-Agent": _UA, "Accept": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read(4 * 1024 * 1024).decode("utf-8", "replace"))
+
+
+def _invidious_instances() -> list[str]:
+    import time
+    now = time.time()
+    if now - _instance_cache["at"] < 3600 and _instance_cache["urls"]:
+        return list(_instance_cache["urls"])
+    urls = list(_INVIDIOUS_SEED)
+    try:
+        data = _http_json("https://api.invidious.io/instances.json", timeout=15)
+        for _name, info in data:
+            if isinstance(info, dict) and info.get("type") == "https" \
+                    and info.get("api") and info.get("uri"):
+                uri = str(info["uri"]).rstrip("/")
+                if uri not in urls:
+                    urls.append(uri)
+    except Exception as exc:
+        print(f"[elhoss-downloader] invidious discovery failed: {exc}",
+              flush=True)
+    _instance_cache.update(at=now, urls=urls)
+    return urls
+
+
+def _parse_codec(mime: str, kind: str) -> str:
+    m = re.search(r'codecs="([^"]+)"', mime or "")
+    codec = (m.group(1).split(",")[0].strip() if m else "")
+    if kind == "video":
+        return codec or "unknown"
+    return codec or "unknown"
+
+
+def _height_of(fmt: dict) -> int | None:
+    for key in ("height",):
+        if isinstance(fmt.get(key), int):
+            return fmt[key]
+    for key in ("qualityLabel", "quality", "resolution"):
+        m = re.search(r"(\d{3,4})p", str(fmt.get(key) or ""))
+        if m:
+            return int(m.group(1))
+    m = re.search(r"x(\d{3,4})", str(fmt.get("resolution") or ""))
+    return int(m.group(1)) if m else None
+
+
+def _invidious_info(base: str, vid: str) -> dict:
+    # local=true: stream URLs proxied through the instance, so they are
+    # not bound to the instance's IP the way raw googlevideo URLs are.
+    data = _http_json(f"{base}/api/v1/videos/{vid}?local=true", timeout=25)
+    if not data.get("title") or data.get("error"):
+        raise ValueError(f"invidious {base}: {data.get('error') or 'no title'}")
+    formats: list[dict] = []
+    for raw in (data.get("adaptiveFormats") or []) + (data.get("formatStreams") or []):
+        mime = str(raw.get("type") or "")
+        url = raw.get("url")
+        if not url:
+            continue
+        is_video = mime.startswith("video/")
+        is_audio = mime.startswith("audio/")
+        if not (is_video or is_audio):
+            continue
+        muxed = raw in (data.get("formatStreams") or [])
+        codec = _parse_codec(mime, "video" if is_video else "audio")
+        formats.append({
+            "format_id": str(raw.get("itag") or ""),
+            "url": url if url.startswith("http") else base + url,
+            "ext": "mp4" if "mp4" in mime else "webm",
+            "height": _height_of(raw) if is_video else None,
+            "vcodec": codec if is_video else "none",
+            "acodec": (codec if is_audio else
+                       ("mp4a.40.2" if muxed else "none")),
+            "filesize": int(raw["clen"]) if str(raw.get("clen") or "").isdigit() else None,
+            "tbr": (float(raw["bitrate"]) / 1000 if str(raw.get("bitrate") or "").replace(".","",1).isdigit() else None),
+            "protocol": "https",
+            "_muxed": muxed,
+        })
+    if not formats:
+        raise ValueError(f"invidious {base}: no formats")
+    thumbs = data.get("videoThumbnails") or []
+    subs: dict = {}
+    for cap in data.get("captions") or []:
+        lang = cap.get("language_code") or cap.get("languageCode")
+        if lang and cap.get("url"):
+            subs[lang] = [{"ext": "vtt", "name": cap.get("label") or lang,
+                           "url": base + cap["url"] if cap["url"].startswith("/") else cap["url"]}]
+    return {
+        "id": vid, "title": data["title"],
+        "duration": data.get("lengthSeconds"),
+        "thumbnail": thumbs[0]["url"] if thumbs else None,
+        "uploader": data.get("author"), "extractor_key": "Youtube",
+        "view_count": data.get("viewCount"), "like_count": data.get("likeCount"),
+        "timestamp": data.get("published"),
+        "description": data.get("description"),
+        "webpage_url": f"https://www.youtube.com/watch?v={vid}",
+        "formats": formats, "subtitles": subs, "automatic_captions": {},
+        "_fallback_source": f"invidious:{urlparse(base).hostname}",
+    }
+
+
+def _piped_info(base: str, vid: str) -> dict:
+    data = _http_json(f"{base}/streams/{vid}", timeout=25)
+    if not data.get("title") or data.get("error"):
+        raise ValueError(f"piped {base}: {str(data.get('error'))[:120]}")
+    formats: list[dict] = []
+    for raw in data.get("videoStreams") or []:
+        if not raw.get("url") or (raw.get("itag") or 0) < 0 \
+                or "mpegurl" in str(raw.get("mimeType")):
+            continue  # LBRY/HLS pseudo-streams, not downloadable files
+        formats.append({
+            "format_id": str(raw.get("itag") or ""), "url": raw["url"],
+            "ext": "mp4" if "mp4" in str(raw.get("mimeType")) else "webm",
+            "height": _height_of(raw) or (raw.get("height") or None),
+            "vcodec": raw.get("codec") or "unknown",
+            "acodec": "none" if raw.get("videoOnly") else "mp4a.40.2",
+            "filesize": raw.get("contentLength") if (raw.get("contentLength") or 0) > 0 else None,
+            "tbr": (float(raw["bitrate"]) / 1000 if str(raw.get("bitrate") or "").replace(".","",1).isdigit() else None),
+            "protocol": "https", "_muxed": not raw.get("videoOnly"),
+        })
+    for raw in data.get("audioStreams") or []:
+        if not raw.get("url"):
+            continue
+        formats.append({
+            "format_id": str(raw.get("itag") or ""), "url": raw["url"],
+            "ext": "m4a" if "mp4" in str(raw.get("mimeType")) else "webm",
+            "height": None, "vcodec": "none",
+            "acodec": raw.get("codec") or "unknown",
+            "filesize": raw.get("contentLength") if (raw.get("contentLength") or 0) > 0 else None,
+            "tbr": (float(raw["bitrate"]) / 1000 if str(raw.get("bitrate") or "").replace(".","",1).isdigit() else None),
+            "protocol": "https", "_muxed": False,
+        })
+    if not formats:
+        raise ValueError(f"piped {base}: no formats")
+    subs: dict = {}
+    for cap in data.get("subtitles") or []:
+        lang = cap.get("code")
+        if lang and cap.get("url"):
+            subs[lang] = [{"ext": "vtt", "name": cap.get("name") or lang,
+                           "url": cap["url"]}]
+    return {
+        "id": vid, "title": data["title"], "duration": data.get("duration"),
+        "thumbnail": data.get("thumbnailUrl"), "uploader": data.get("uploader"),
+        "extractor_key": "Youtube", "view_count": data.get("views"),
+        "like_count": data.get("likes"),
+        "timestamp": (data.get("uploaded") or 0) // 1000 or None,
+        "description": data.get("description"),
+        "webpage_url": f"https://www.youtube.com/watch?v={vid}",
+        "formats": formats, "subtitles": subs, "automatic_captions": {},
+        "_fallback_source": f"piped:{urlparse(base).hostname}",
+    }
+
+
+def youtube_fallback_info(url: str) -> dict:
+    """Metadata + stream URLs from public instances (different IPs)."""
+    vid = youtube_video_id(url)
+    if not vid:
+        raise ValueError("not a YouTube video URL")
+    errors: list[str] = []
+    for base in _invidious_instances():
+        try:
+            info = _invidious_info(base, vid)
+            print(f"[elhoss-downloader] fallback path={info['_fallback_source']} "
+                  f"result=ok", flush=True)
+            return info
+        except Exception as exc:
+            errors.append(str(exc)[:160])
+            print(f"[elhoss-downloader] fallback path=invidious:"
+                  f"{urlparse(base).hostname} result=failed error={exc}",
+                  flush=True)
+    for base in _PIPED_SEED:
+        try:
+            info = _piped_info(base, vid)
+            print(f"[elhoss-downloader] fallback path={info['_fallback_source']} "
+                  f"result=ok", flush=True)
+            return info
+        except Exception as exc:
+            errors.append(str(exc)[:160])
+            print(f"[elhoss-downloader] fallback path=piped:"
+                  f"{urlparse(base).hostname} result=failed error={exc}",
+                  flush=True)
+    raise RuntimeError("all YouTube fallback instances failed: "
+                       + "; ".join(errors[:4]))
+
+
+def resolve_info(url: str) -> dict:
+    """yt-dlp first; on a YouTube bot-wall, public-instance fallback."""
+    if FORCE_YOUTUBE_FALLBACK and youtube_video_id(url):
+        return youtube_fallback_info(url)
+    try:
+        info = extract_with_fallbacks(url, download=False)
+        print("[elhoss-downloader] resolve path=yt-dlp result=ok", flush=True)
+        return info
+    except Exception as exc:
+        if is_bot_block(exc) and youtube_video_id(url):
+            print("[elhoss-downloader] resolve path=yt-dlp result=bot-block; "
+                  "trying fallback instances", flush=True)
+            return youtube_fallback_info(url)
+        raise
+
+
+def _download_stream(url: str, dest: Path, max_bytes: int) -> None:
+    """Download a stream URL in ranged chunks (googlevideo throttles
+    single long requests), enforcing the size cap while streaming."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname \
+            or _is_private_host(parsed.hostname):
+        raise ValueError("refusing non-public stream URL")
+    chunk = 8 * 1024 * 1024
+    total = 0
+    with open(dest, "wb") as fh:
+        while True:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": _UA,
+                "Range": f"bytes={total}-{total + chunk - 1}"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = resp.read(chunk + 1)
+                    status = resp.status
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416 and total > 0:
+                    break
+                raise
+            if not data:
+                break
+            total += len(data)
+            if total > max_bytes:
+                raise HTTPException(
+                    413, f"حجم الملف أكبر من حد الخطة المجانية ({MAX_FILESIZE_MB} ميجا). اختر جودة أقل.")
+            fh.write(data)
+            if status == 200 or len(data) < chunk:
+                break
+    if total == 0:
+        raise ValueError("empty stream download")
+
+
+def _pick_fallback_formats(info: dict, cap: int, audio_only: bool):
+    formats = info.get("formats") or []
+    audios = [f for f in formats if f.get("vcodec") == "none"
+              and f.get("acodec") not in (None, "none")]
+    # AAC first (mp4a), then highest bitrate.
+    audios.sort(key=lambda f: (str(f.get("acodec")).startswith("mp4a"),
+                               f.get("tbr") or 0), reverse=True)
+    audio = audios[0] if audios else None
+    if audio_only:
+        return None, audio
+    videos = [f for f in formats if f.get("vcodec") not in (None, "none")
+              and (f.get("height") or 0) <= cap]
+    if not videos:  # cap below every format: smallest available
+        videos = sorted((f for f in formats
+                         if f.get("vcodec") not in (None, "none")),
+                        key=lambda f: f.get("height") or 9999)[:1]
+    # H.264 first, then tallest, then highest bitrate.
+    videos.sort(key=lambda f: (
+        str(f.get("vcodec")).startswith(("avc", "h264")),
+        f.get("height") or 0, f.get("tbr") or 0), reverse=True)
+    return (videos[0] if videos else None), audio
+
+
+def _cobalt_download(url: str, tmpdir: str, *, audio_only: bool,
+                     quality: int | None, audio_format: str) -> Path | None:
+    """Operator-configured Cobalt instance (COBALT_API_URL) only."""
+    if not COBALT_API_URL:
+        return None
+    payload = {"url": url, "downloadMode": "audio" if audio_only else "auto",
+               "videoQuality": str(quality or 720),
+               "audioFormat": audio_format, "filenameStyle": "basic"}
+    headers = {"Content-Type": "application/json"}
+    if COBALT_API_KEY:
+        headers["Authorization"] = f"Api-Key {COBALT_API_KEY}"
+    data = _http_json(COBALT_API_URL + "/", timeout=60,
+                      data=json.dumps(payload).encode(), headers=headers)
+    stream_url = data.get("url")
+    if data.get("status") not in ("tunnel", "redirect") or not stream_url:
+        raise ValueError(f"cobalt: {data.get('status')} "
+                         f"{(data.get('error') or {}).get('code')}")
+    ext = audio_format if audio_only else "mp4"
+    dest = Path(tmpdir) / f"cobalt.{ext}"
+    _download_stream(stream_url, dest, MAX_FILESIZE_MB * 1024 * 1024)
+    print("[elhoss-downloader] download path=cobalt result=ok", flush=True)
+    return dest
+
+
+def youtube_fallback_download(url: str, tmpdir: str, *, audio_only: bool,
+                              quality: int | None, audio_format: str,
+                              audio_bitrate: int) -> tuple[Path, dict]:
+    """Bot-wall download: Cobalt (if configured), else instance streams
+    merged/converted locally with ffmpeg. Returns (file, info)."""
+    info: dict = {}
+    try:
+        path = _cobalt_download(url, tmpdir, audio_only=audio_only,
+                                quality=quality, audio_format=audio_format)
+        if path is not None:
+            try:
+                info = youtube_fallback_info(url)
+            except Exception:
+                info = {"title": DEFAULT_NAME, "extractor_key": "Youtube"}
+            return path, info
+    except Exception as exc:
+        print(f"[elhoss-downloader] download path=cobalt result=failed "
+              f"error={exc}", flush=True)
+
+    info = youtube_fallback_info(url)
+    check_limits(info)
+    cap = quality or 720
+    video, audio = _pick_fallback_formats(info, cap, audio_only)
+    max_bytes = MAX_FILESIZE_MB * 1024 * 1024
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg missing for fallback merge")
+
+    if audio_only:
+        if not audio:
+            raise RuntimeError("fallback: no audio stream")
+        src = Path(tmpdir) / "fallback-audio.src"
+        _download_stream(audio["url"], src, max_bytes)
+        out = Path(tmpdir) / f"fallback-audio.{audio_format}"
+        cmd = [ffmpeg, "-y", "-v", "error", "-i", str(src), "-map", "0:a:0", "-vn"]
+        if audio_format == "mp3":
+            cmd += ["-c:a", "libmp3lame", "-b:a", f"{audio_bitrate}k"]
+        elif audio_format == "m4a":
+            cmd += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+        else:
+            cmd += ["-c:a", "pcm_s16le"]
+        cmd.append(str(out))
+        subprocess.run(cmd, capture_output=True, text=True,
+                       timeout=TRANSCODE_TIMEOUT_SEC, check=True)
+        print(f"[elhoss-downloader] download path={info['_fallback_source']} "
+              f"result=ok audio={audio_format}", flush=True)
+        return out, info
+
+    if not video:
+        raise RuntimeError("fallback: no video stream")
+    vpath = Path(tmpdir) / "fallback-video.src"
+    _download_stream(video["url"], vpath, max_bytes)
+    out = Path(tmpdir) / "fallback.mp4"
+    if video.get("_muxed") or not audio:
+        cmd = [ffmpeg, "-y", "-v", "error", "-i", str(vpath),
+               "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+               "-movflags", "+faststart", str(out)]
+    else:
+        apath = Path(tmpdir) / "fallback-audio.src"
+        _download_stream(audio["url"], apath, max_bytes)
+        cmd = [ffmpeg, "-y", "-v", "error", "-i", str(vpath), "-i", str(apath),
+               "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+               "-movflags", "+faststart", str(out)]
+    subprocess.run(cmd, capture_output=True, text=True,
+                   timeout=TRANSCODE_TIMEOUT_SEC, check=True)
+    if not out.is_file() or out.stat().st_size == 0:
+        raise RuntimeError("fallback merge produced no file")
+    print(f"[elhoss-downloader] download path={info['_fallback_source']} "
+          f"result=ok height={video.get('height')}", flush=True)
+    return out, info
+
+
 
 def probe_streams(path: Path) -> dict | None:
     """ffprobe summary of a downloaded file, or None if probing fails."""
@@ -742,7 +1150,7 @@ def health() -> dict:
 def resolve(body: ResolveIn) -> JSONResponse:
     url = validate_url(body.url)
     try:
-        info = extract_with_fallbacks(url, download=False)
+        info = resolve_info(url)
     except HTTPException:
         raise
     except Exception as exc:  # yt-dlp raises many shapes
@@ -829,6 +1237,7 @@ def download(body: DownloadIn) -> FileResponse:
 
     tmpdir = tempfile.mkdtemp(prefix="elhoss-downloader-")
     cleanup = BackgroundTask(shutil.rmtree, tmpdir, ignore_errors=True)
+    fallback_path: Path | None = None
     try:
         if body.audio_only:
             fmt = "bestaudio[ext=m4a]/bestaudio/best"
@@ -902,8 +1311,27 @@ def download(body: DownloadIn) -> FileResponse:
                         f"/best[protocol=https]/best")
             return attempt_opts
 
-        info = extract_with_fallbacks(url, download=True, extra=opts,
-                                      per_attempt=per_attempt)
+        if FORCE_YOUTUBE_FALLBACK and youtube_video_id(url):
+            fallback_path, info = youtube_fallback_download(
+                url, tmpdir, audio_only=body.audio_only,
+                quality=body.quality, audio_format=audio_format,
+                audio_bitrate=audio_bitrate)
+        else:
+            try:
+                info = extract_with_fallbacks(url, download=True, extra=opts,
+                                              per_attempt=per_attempt)
+                print("[elhoss-downloader] download path=yt-dlp result=ok",
+                      flush=True)
+            except Exception as exc:
+                if not (is_bot_block(exc) and youtube_video_id(url)):
+                    raise
+                print("[elhoss-downloader] download path=yt-dlp "
+                      "result=bot-block; trying fallback instances",
+                      flush=True)
+                fallback_path, info = youtube_fallback_download(
+                    url, tmpdir, audio_only=body.audio_only,
+                    quality=body.quality, audio_format=audio_format,
+                    audio_bitrate=audio_bitrate)
         check_limits(info)
     except HTTPException:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -913,13 +1341,18 @@ def download(body: DownloadIn) -> FileResponse:
         status, message = friendly_error(exc)
         raise HTTPException(status, message) from exc
 
-    files = [p for p in Path(tmpdir).rglob("*")
-             if p.is_file() and p.stat().st_size > 0
-             and p.suffix not in {".part", ".ytdl"}]
+    if fallback_path is not None:
+        path = fallback_path
+        files = [path]
+    else:
+        files = [p for p in Path(tmpdir).rglob("*")
+                 if p.is_file() and p.stat().st_size > 0
+                 and p.suffix not in {".part", ".ytdl"}]
     if not files:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise HTTPException(502, "اكتمل الطلب لكن لم يصل ملف. جرّب جودة أقل.")
-    path = max(files, key=lambda p: p.stat().st_size)
+    if fallback_path is None:
+        path = max(files, key=lambda p: p.stat().st_size)
 
     if clip_requested:
         duration = info.get("duration")
@@ -999,6 +1432,8 @@ def subtitle(body: SubtitleIn) -> FileResponse:
 
     attempt_errors: list[Exception] = []
     try:
+        if FORCE_YOUTUBE_FALLBACK and youtube_video_id(url):
+            raise RuntimeError("Sign in to confirm you're not a bot (forced)")
         info = extract_with_fallbacks(url, download=True, extra=opts,
                                       per_attempt=per_attempt,
                                       collect_errors=attempt_errors)
@@ -1007,9 +1442,29 @@ def subtitle(body: SubtitleIn) -> FileResponse:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise
     except Exception as exc:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-        status, message = friendly_error(exc)
-        raise HTTPException(status, message) from exc
+        if not (is_bot_block(exc) and youtube_video_id(url)):
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            status, message = friendly_error(exc)
+            raise HTTPException(status, message) from exc
+        # Bot-wall: captions from a public instance instead.
+        try:
+            info = youtube_fallback_info(url)
+            check_limits(info)
+            entries = (info.get("subtitles") or {}).get(lang) or []
+            if not entries:
+                raise HTTPException(
+                    404, "لا توجد ترجمة بهذه اللغة لهذا الفيديو. اختر لغة أخرى من القائمة.")
+            vtt_path = Path(tmpdir) / f"media.{lang}.vtt"
+            _download_stream(entries[0]["url"], vtt_path, 20 * 1024 * 1024)
+            print(f"[elhoss-downloader] subtitle path="
+                  f"{info['_fallback_source']} result=ok", flush=True)
+        except HTTPException:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            raise
+        except Exception as fb_exc:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            status, message = friendly_error(exc)
+            raise HTTPException(status, message) from fb_exc
 
     def _pick(paths: list[Path]) -> Path | None:
         if not paths:
@@ -1069,7 +1524,7 @@ def thumbnail(body: ThumbnailIn) -> Response:
         raise HTTPException(403, "يجب تأكيد أن لديك حق تحميل هذا المحتوى أولاً.")
     url = validate_url(body.url)
     try:
-        info = extract_with_fallbacks(url, download=False)
+        info = resolve_info(url)
     except HTTPException:
         raise
     except Exception as exc:
