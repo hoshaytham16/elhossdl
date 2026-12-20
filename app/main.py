@@ -397,9 +397,9 @@ def extract_with_fallbacks(url: str, download: bool = False,
     host = (urlparse(url).hostname or "").lower()
     if host in YOUTUBE_HOSTS:
         clients: list[str | None] = (
-            ["mweb", "web", None, "android_vr", "ios", "tv"]
+            ["mweb", "web", None, "web_safari", "visionos", "android_vr", "ios", "tv"]
             if download else
-            [None, "mweb", "web", "android_vr", "ios", "tv"])
+            [None, "mweb", "web", "web_safari", "visionos", "android_vr", "ios", "tv"])
         if download:
             # Fresh-token retry of the token clients at the end.
             clients += ["mweb", "web"]
@@ -479,7 +479,16 @@ _INVIDIOUS_SEED = ["https://yt.chocolatemoo53.com"]
 _PIPED_SEED = ["https://api.piped.private.coffee",
                "https://pipedapi.ducks.party",
                "https://pipedapi.kavin.rocks",
-               "https://pipedapi.leptons.xyz"]
+               "https://pipedapi.leptons.xyz",
+               "https://pipedapi-libre.kavin.rocks",
+               "https://piped-api.privacy.com.de",
+               "https://api.piped.yt",
+               "https://pipedapi.drgns.space",
+               "https://pipedapi.owo.si",
+               "https://pipedapi.nosebs.ru",
+               "https://pipedapi.darkness.services",
+               "https://pipedapi.orangenet.cc",
+               "https://pipedapi.wireway.ch"]
 _instance_cache: dict = {"at": 0.0, "urls": []}
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -553,7 +562,7 @@ def _invidious_instances() -> list[str]:
         data = _http_json("https://api.invidious.io/instances.json", timeout=15)
         for _name, info in data:
             if isinstance(info, dict) and info.get("type") == "https" \
-                    and info.get("api") and info.get("uri"):
+                    and info.get("uri"):
                 uri = str(info["uri"]).rstrip("/")
                 if uri not in urls:
                     urls.append(uri)
@@ -587,7 +596,7 @@ def _height_of(fmt: dict) -> int | None:
 def _invidious_info(base: str, vid: str) -> dict:
     # local=true: stream URLs proxied through the instance, so they are
     # not bound to the instance's IP the way raw googlevideo URLs are.
-    data = _http_json(f"{base}/api/v1/videos/{vid}?local=true", timeout=25)
+    data = _http_json(f"{base}/api/v1/videos/{vid}?local=true", timeout=15)
     if not data.get("title") or data.get("error"):
         raise ValueError(f"invidious {base}: {data.get('error') or 'no title'}")
     formats: list[dict] = []
@@ -639,7 +648,7 @@ def _invidious_info(base: str, vid: str) -> dict:
 
 
 def _piped_info(base: str, vid: str) -> dict:
-    data = _http_json(f"{base}/streams/{vid}", timeout=25)
+    data = _http_json(f"{base}/streams/{vid}", timeout=15)
     if not data.get("title") or data.get("error"):
         raise ValueError(f"piped {base}: {str(data.get('error'))[:120]}")
     formats: list[dict] = []
@@ -691,33 +700,37 @@ def _piped_info(base: str, vid: str) -> dict:
 
 
 def youtube_fallback_info(url: str) -> dict:
-    """Metadata + stream URLs from public instances (different IPs)."""
+    """Metadata + stream URLs from public instances (different IPs).
+
+    Candidates are probed in parallel and the first success wins:
+    instances flap constantly, and trying a long list one by one
+    would make the user wait through every dead instance's timeout.
+    """
     vid = youtube_video_id(url)
     if not vid:
         raise ValueError("not a YouTube video URL")
+    candidates = ([("invidious", b) for b in _invidious_instances()]
+                  + [("piped", b) for b in _PIPED_SEED])
     errors: list[str] = []
-    for base in _invidious_instances():
-        try:
-            info = _invidious_info(base, vid)
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {
+            pool.submit(_invidious_info if kind == "invidious"
+                        else _piped_info, base, vid): (kind, base)
+            for kind, base in candidates}
+        for fut in as_completed(futures, timeout=40):
+            kind, base = futures[fut]
+            try:
+                info = fut.result()
+            except Exception as exc:
+                errors.append(str(exc)[:160])
+                print(f"[elhoss-downloader] fallback path={kind}:"
+                      f"{urlparse(base).hostname} result=failed error={exc}",
+                      flush=True)
+                continue
             print(f"[elhoss-downloader] fallback path={info['_fallback_source']} "
                   f"result=ok", flush=True)
             return info
-        except Exception as exc:
-            errors.append(str(exc)[:160])
-            print(f"[elhoss-downloader] fallback path=invidious:"
-                  f"{urlparse(base).hostname} result=failed error={exc}",
-                  flush=True)
-    for base in _PIPED_SEED:
-        try:
-            info = _piped_info(base, vid)
-            print(f"[elhoss-downloader] fallback path={info['_fallback_source']} "
-                  f"result=ok", flush=True)
-            return info
-        except Exception as exc:
-            errors.append(str(exc)[:160])
-            print(f"[elhoss-downloader] fallback path=piped:"
-                  f"{urlparse(base).hostname} result=failed error={exc}",
-                  flush=True)
     raise RuntimeError("all YouTube fallback instances failed: "
                        + "; ".join(errors[:4]))
 
@@ -1323,7 +1336,7 @@ def download(body: DownloadIn) -> FileResponse:
             sub = Path(tmpdir) / f"try{i}"
             sub.mkdir(parents=True, exist_ok=True)
             attempt_opts: dict = {"outtmpl": str(sub / "media.%(ext)s")}
-            if i >= 6:
+            if i >= 8:
                 # Fresh-token retry attempts (mweb/web again): prefer
                 # progressive single-file formats (itag 18-style muxed
                 # mp4 over plain https). They avoid SABR/DASH segment
