@@ -429,6 +429,13 @@ def extract_with_fallbacks(url: str, download: bool = False,
                                       "unsupported url", "max-filesize",
                                       "file is larger")):
                 break
+            # Three server refusals in a row (bot wall / 403 / 429)
+            # mean the IP is refused, not the client: stop burning
+            # time on the remaining clients and let the caller engage
+            # the public-instance/Cobalt fallback promptly.
+            if host in YOUTUBE_HOSTS and len(errors) >= 3 and \
+                    all(is_bot_block(e) for e in errors[-3:]):
+                break
     assert errors
     # Classify from the aggregate: only call it DRM when EVERY attempt
     # said so explicitly; otherwise surface the last non-DRM error,
