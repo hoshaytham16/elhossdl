@@ -1194,6 +1194,40 @@ def health() -> dict:
             "pot_provider": pot_ok}
 
 
+@app.get("/api/fallback-status")
+def fallback_status() -> dict:
+    """Which public fallback instances answer from this server's IP.
+
+    Diagnostic only (host + ok/error class, no content): instance
+    availability differs by egress IP, so this is the honest way to
+    see why a bot-wall fallback did or did not engage.
+    """
+    vid = "jNQXAC9IVRw"  # first YouTube video; public since 2005
+    candidates = ([("invidious", b) for b in _invidious_instances()]
+                  + [("piped", b) for b in _PIPED_SEED])
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    results: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {
+            pool.submit(_invidious_info if kind == "invidious"
+                        else _piped_info, base, vid): f"{kind}:{urlparse(base).hostname}"
+            for kind, base in candidates}
+        try:
+            for fut in as_completed(futures, timeout=45):
+                name = futures[fut]
+                try:
+                    fut.result()
+                    results[name] = "ok"
+                except Exception as exc:
+                    results[name] = str(exc)[:100]
+        except Exception:
+            pass
+    for name in futures.values():
+        results.setdefault(name, "timeout")
+    return {"instances": results,
+            "working": [k for k, v in results.items() if v == "ok"]}
+
+
 @app.post("/api/resolve")
 def resolve(body: ResolveIn) -> JSONResponse:
     url = validate_url(body.url)
