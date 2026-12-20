@@ -434,6 +434,13 @@ def extract_with_fallbacks(url: str, download: bool = False,
     # said so explicitly; otherwise surface the last non-DRM error,
     # which names the real blocker (bot wall, region, format, ...).
     non_drm = [e for e in errors if not is_explicit_drm(e)]
+    # Prefer a server-refusal error (bot wall / 403 / 429) over
+    # whatever the last client happened to say: clients disagree, and
+    # surfacing e.g. a trailing format error would hide the refusal
+    # that should engage the public-instance fallback in the caller.
+    refusals = [e for e in non_drm if is_bot_block(e)]
+    if refusals:
+        raise refusals[-1]
     raise non_drm[-1] if non_drm else errors[-1]
 
 
@@ -455,8 +462,8 @@ def check_limits(info: dict) -> None:
         )
 
 # ------------------------------------------------- YouTube bot-wall fallback
-# When YouTube bot-walls this server's IP ("Sign in to confirm you're
-# not a bot") every yt-dlp client fails the same way, PO token or not:
+# When YouTube refuses this server's IP (bot wall, bare HTTP 403, or
+# 429) every yt-dlp client fails the same way, PO token or not:
 # the block is on the egress IP and comes and goes for hours. The
 # fallback layer asks public Invidious/Piped instances (different IPs)
 # for stream URLs, then downloads/merges locally exactly like the
@@ -479,9 +486,32 @@ _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 
 def is_bot_block(exc: Exception) -> bool:
+    """True when YouTube refused THIS server, so another egress may work.
+
+    The bot wall does not always announce itself as "Sign in to
+    confirm you're not a bot": from a datacenter IP it also surfaces
+    as a bare HTTP 403 (observed live 2026-12-20 on a public video
+    that public instances served fine) or 429 rate-limiting. All of
+    those must engage the public-instance fallback. Definitive
+    content verdicts (private, age-gated, region-locked, removed,
+    explicit DRM) are excluded: another egress cannot change them
+    and must not be used to route around them.
+    """
     msg = str(exc).lower()
+    if is_explicit_drm(exc):
+        return False
+    if any(k in msg for k in ("private video", "login required",
+                              "age-restricted", "age restricted",
+                              "confirm your age",
+                              "not available in your country",
+                              "not available in your region",
+                              "video is unavailable", "video unavailable",
+                              "unsupported url")):
+        return False
     return ("sign in to confirm" in msg or "not a bot" in msg
-            or "captcha" in msg)
+            or "captcha" in msg
+            or "http error 403" in msg or "403: forbidden" in msg
+            or "http error 429" in msg or "too many requests" in msg)
 
 
 def youtube_video_id(url: str) -> str | None:
@@ -704,7 +734,12 @@ def resolve_info(url: str) -> dict:
         if is_bot_block(exc) and youtube_video_id(url):
             print("[elhoss-downloader] resolve path=yt-dlp result=bot-block; "
                   "trying fallback instances", flush=True)
-            return youtube_fallback_info(url)
+            try:
+                return youtube_fallback_info(url)
+            except Exception:
+                # Keep the original refusal so the user still gets the
+                # precise Arabic 403/429/bot message, not a generic one.
+                raise exc
         raise
 
 
@@ -1328,10 +1363,15 @@ def download(body: DownloadIn) -> FileResponse:
                 print("[elhoss-downloader] download path=yt-dlp "
                       "result=bot-block; trying fallback instances",
                       flush=True)
-                fallback_path, info = youtube_fallback_download(
-                    url, tmpdir, audio_only=body.audio_only,
-                    quality=body.quality, audio_format=audio_format,
-                    audio_bitrate=audio_bitrate)
+                try:
+                    fallback_path, info = youtube_fallback_download(
+                        url, tmpdir, audio_only=body.audio_only,
+                        quality=body.quality, audio_format=audio_format,
+                        audio_bitrate=audio_bitrate)
+                except HTTPException:
+                    raise
+                except Exception:
+                    raise exc
         check_limits(info)
     except HTTPException:
         shutil.rmtree(tmpdir, ignore_errors=True)
