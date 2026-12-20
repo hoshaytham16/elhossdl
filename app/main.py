@@ -489,6 +489,11 @@ _PIPED_SEED = ["https://api.piped.private.coffee",
                "https://pipedapi.darkness.services",
                "https://pipedapi.orangenet.cc",
                "https://pipedapi.wireway.ch"]
+_COBALT_PUBLIC = ["https://cobaltapi.kittycat.boo",
+                  "https://api.cobalt.liubquanti.click",
+                  "https://cobaltapi.squair.xyz",
+                  "https://rue-cobalt.xenon.zone",
+                  "https://cobaltapi.cjs.nz"]
 _instance_cache: dict = {"at": 0.0, "urls": []}
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -731,8 +736,88 @@ def youtube_fallback_info(url: str) -> dict:
             print(f"[elhoss-downloader] fallback path={info['_fallback_source']} "
                   f"result=ok", flush=True)
             return info
+    try:
+        return _cobalt_info(url, vid)
+    except Exception as exc:
+        errors.append(str(exc)[:160])
     raise RuntimeError("all YouTube fallback instances failed: "
                        + "; ".join(errors[:4]))
+
+
+
+def _cobalt_request(base: str, url: str, *, audio_only: bool = False,
+                    quality: int | None = 360,
+                    audio_format: str = "mp3") -> dict:
+    payload = {"url": url, "downloadMode": "audio" if audio_only else "auto",
+               "videoQuality": str(quality or 720),
+               "audioFormat": audio_format, "filenameStyle": "basic"}
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json"}
+    if COBALT_API_KEY and base == COBALT_API_URL:
+        headers["Authorization"] = f"Api-Key {COBALT_API_KEY}"
+    data = _http_json(base + "/", timeout=30,
+                      data=json.dumps(payload).encode(), headers=headers)
+    if data.get("status") not in ("tunnel", "redirect") or not data.get("url"):
+        raise ValueError(f"cobalt {urlparse(base).hostname}: "
+                         f"{data.get('status')} "
+                         f"{(data.get('error') or {}).get('code')}")
+    return data
+
+
+def _cobalt_info(url: str, vid: str) -> dict:
+    """Last-resort resolve via a community Cobalt instance.
+
+    Cobalt returns a stream, not a format list, so metadata comes
+    from YouTube oEmbed and qualities are the standard ladder Cobalt
+    accepts; the download then goes through the same instance.
+    """
+    bases = ([COBALT_API_URL] if COBALT_API_URL else []) + _COBALT_PUBLIC
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    chosen = None
+    errors: list[str] = []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = {pool.submit(_cobalt_request, b, url): b for b in bases}
+        try:
+            for fut in as_completed(futures, timeout=45):
+                try:
+                    fut.result()
+                    chosen = futures[fut]
+                    break
+                except Exception as exc:
+                    errors.append(str(exc)[:120])
+        except Exception:
+            pass
+    if not chosen:
+        raise RuntimeError("cobalt instances failed: " + "; ".join(errors[:3]))
+    title, thumb, author = DEFAULT_NAME, None, None
+    try:
+        oembed = _http_json(
+            "https://www.youtube.com/oembed?format=json&url="
+            f"https://www.youtube.com/watch?v={vid}", timeout=15)
+        title = oembed.get("title") or title
+        thumb = oembed.get("thumbnail_url")
+        author = oembed.get("author_name")
+    except Exception:
+        pass
+    formats = [{"format_id": f"cobalt-{h}", "url": "", "ext": "mp4",
+                "height": h, "vcodec": "avc1", "acodec": "mp4a.40.2",
+                "filesize": None, "tbr": None, "protocol": "https",
+                "_muxed": True}
+               for h in (1080, 720, 480, 360, 240, 144)]
+    formats.append({"format_id": "cobalt-audio", "url": "", "ext": "m4a",
+                    "height": None, "vcodec": "none",
+                    "acodec": "mp4a.40.2", "filesize": None, "tbr": None,
+                    "protocol": "https", "_muxed": False})
+    print(f"[elhoss-downloader] fallback path=cobalt:"
+          f"{urlparse(chosen).hostname} result=ok", flush=True)
+    return {"id": vid, "title": title, "duration": None,
+            "thumbnail": thumb, "uploader": author,
+            "extractor_key": "Youtube", "view_count": None,
+            "like_count": None, "timestamp": None, "description": None,
+            "webpage_url": f"https://www.youtube.com/watch?v={vid}",
+            "formats": formats, "subtitles": {}, "automatic_captions": {},
+            "_fallback_source": f"cobalt:{urlparse(chosen).hostname}",
+            "_cobalt_base": chosen}
 
 
 def resolve_info(url: str) -> dict:
@@ -815,27 +900,33 @@ def _pick_fallback_formats(info: dict, cap: int, audio_only: bool):
 
 
 def _cobalt_download(url: str, tmpdir: str, *, audio_only: bool,
-                     quality: int | None, audio_format: str) -> Path | None:
-    """Operator-configured Cobalt instance (COBALT_API_URL) only."""
-    if not COBALT_API_URL:
-        return None
-    payload = {"url": url, "downloadMode": "audio" if audio_only else "auto",
-               "videoQuality": str(quality or 720),
-               "audioFormat": audio_format, "filenameStyle": "basic"}
-    headers = {"Content-Type": "application/json"}
-    if COBALT_API_KEY:
-        headers["Authorization"] = f"Api-Key {COBALT_API_KEY}"
-    data = _http_json(COBALT_API_URL + "/", timeout=60,
-                      data=json.dumps(payload).encode(), headers=headers)
-    stream_url = data.get("url")
-    if data.get("status") not in ("tunnel", "redirect") or not stream_url:
-        raise ValueError(f"cobalt: {data.get('status')} "
-                         f"{(data.get('error') or {}).get('code')}")
-    ext = audio_format if audio_only else "mp4"
-    dest = Path(tmpdir) / f"cobalt.{ext}"
-    _download_stream(stream_url, dest, MAX_FILESIZE_MB * 1024 * 1024)
-    print("[elhoss-downloader] download path=cobalt result=ok", flush=True)
-    return dest
+                     quality: int | None, audio_format: str,
+                     preferred_base: str | None = None) -> Path | None:
+    """Cobalt download: operator instance first, then community ones."""
+    bases = ([COBALT_API_URL] if COBALT_API_URL else []) + _COBALT_PUBLIC
+    if preferred_base:
+        bases = [preferred_base] + [b for b in bases if b != preferred_base]
+    errors: list[str] = []
+    for base in bases:
+        try:
+            data = _cobalt_request(base, url, audio_only=audio_only,
+                                   quality=quality,
+                                   audio_format=audio_format)
+            ext = audio_format if audio_only else "mp4"
+            dest = Path(tmpdir) / f"cobalt.{ext}"
+            _download_stream(data["url"], dest,
+                             MAX_FILESIZE_MB * 1024 * 1024)
+            print(f"[elhoss-downloader] download path=cobalt:"
+                  f"{urlparse(base).hostname} result=ok", flush=True)
+            return dest
+        except HTTPException:
+            raise
+        except Exception as exc:
+            errors.append(str(exc)[:120])
+            print(f"[elhoss-downloader] download path=cobalt:"
+                  f"{urlparse(base).hostname} result=failed error={exc}",
+                  flush=True)
+    raise RuntimeError("cobalt download failed: " + "; ".join(errors[:3]))
 
 
 def youtube_fallback_download(url: str, tmpdir: str, *, audio_only: bool,
@@ -843,21 +934,12 @@ def youtube_fallback_download(url: str, tmpdir: str, *, audio_only: bool,
                               audio_bitrate: int) -> tuple[Path, dict]:
     """Bot-wall download: Cobalt (if configured), else instance streams
     merged/converted locally with ffmpeg. Returns (file, info)."""
-    info: dict = {}
-    try:
-        path = _cobalt_download(url, tmpdir, audio_only=audio_only,
-                                quality=quality, audio_format=audio_format)
-        if path is not None:
-            try:
-                info = youtube_fallback_info(url)
-            except Exception:
-                info = {"title": DEFAULT_NAME, "extractor_key": "Youtube"}
-            return path, info
-    except Exception as exc:
-        print(f"[elhoss-downloader] download path=cobalt result=failed "
-              f"error={exc}", flush=True)
-
     info = youtube_fallback_info(url)
+    if info.get("_cobalt_base"):
+        path = _cobalt_download(url, tmpdir, audio_only=audio_only,
+                                quality=quality, audio_format=audio_format,
+                                preferred_base=info["_cobalt_base"])
+        return path, info
     check_limits(info)
     cap = quality or 720
     video, audio = _pick_fallback_formats(info, cap, audio_only)
@@ -1207,6 +1289,21 @@ def fallback_status() -> dict:
                   + [("piped", b) for b in _PIPED_SEED])
     from concurrent.futures import ThreadPoolExecutor, as_completed
     results: dict[str, str] = {}
+    cobalt_bases = ([COBALT_API_URL] if COBALT_API_URL else []) + _COBALT_PUBLIC
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        cfutures = {pool.submit(_cobalt_request, b,
+                                f"https://www.youtube.com/watch?v={vid}"): b
+                    for b in cobalt_bases}
+        try:
+            for fut in as_completed(cfutures, timeout=45):
+                name = f"cobalt:{urlparse(cfutures[fut]).hostname}"
+                try:
+                    fut.result()
+                    results[name] = "ok"
+                except Exception as exc:
+                    results[name] = str(exc)[:100]
+        except Exception:
+            pass
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = {
             pool.submit(_invidious_info if kind == "invidious"
